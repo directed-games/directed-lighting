@@ -16,14 +16,13 @@ npm run dev    # interactive demo at http://127.0.0.1:8785/
 npm test       # unit tests (no GPU needed)
 ```
 
-Changes to shaders, materials, lights, or the post pipeline also need the render smoke test, which loads every demo scene in Chrome with WebGPU and fails on any console error:
+Changes to shaders, materials, lights, the rig, or the post pipeline also need the render tests, which load every demo scene and the drop-in test scene (`demo/dropin.html`) in Chrome with WebGPU and fail on any console error:
 
 ```sh
-npm install --no-save playwright-core
-node --test --test-concurrency=1 tests/render/
+npm run test:render
 ```
 
-It needs Google Chrome with WebGPU. Add a case when you add a scene or a new pipeline branch.
+`playwright-core` is a dev dependency, so `npm ci` installs it; the tests drive your installed Google Chrome, which needs WebGPU. Add a case when you add a scene or a new pipeline branch.
 
 ## Pull requests
 

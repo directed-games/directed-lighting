@@ -21,7 +21,7 @@ Follow the source style manually. Use two-space indentation, single quotes, semi
 
 Place unit tests under `tests/` with the suffix `.test.js`. Follow `tests/lighting.test.js` for assertions on node graphs, uniforms, and context isolation. The project sets no numerical coverage threshold.
 
-For shader or render-pipeline changes, run `node --test tests/render/scenes.test.mjs`. This separate suite needs WebGPU-capable Google Chrome and a separately installed `playwright-core`. Add a render case when introducing a scene or pipeline branch.
+For shader, rig or render-pipeline changes, run `npm run test:render`. This separate suite needs WebGPU-capable Google Chrome (`playwright-core` comes with `npm ci`). `tests/render/scenes.test.mjs` covers the demo scenes; `tests/render/dropin.test.mjs` covers the kit dropped into a plain game scene (`demo/dropin.html`, public exports only). Both share `tests/render/harness.mjs`. Add a render case when introducing a scene or pipeline branch.
 
 ## Commits and pull requests
 

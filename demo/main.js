@@ -593,7 +593,7 @@ async function start() {
     get lightmapper() { return lightmapper; },
   };
 
-  const clock = new THREE.Clock();
+  const timer = new THREE.Timer();
   const camDir = new THREE.Vector3();
   let t = 0, ptFrames = 0, renderedFrames = 0, lastPerf = performance.now();
   setLoader(90, 'Warming up GPU pipelines…');
@@ -604,7 +604,8 @@ async function start() {
     lastPerf = now;
     lastRendered = now;
 
-    const dt = still || traced ? 0 : Math.min(clock.getDelta(), 0.1);
+    timer.update();
+    const dt = still || traced ? 0 : Math.min(timer.getDelta(), 0.1);
     t += dt;
     if (!traced) {
       tour.update(dt);
