@@ -23,7 +23,7 @@ export async function startHarness() {
   try {
     ({ chromium } = await import('playwright-core'));
   } catch {
-    throw new Error('Render tests need playwright-core: npm install --no-save playwright-core. Cause: playwright-core does not resolve from this checkout (dependencies were installed with --omit=dev, or not at all). It is a dev dependency, so `npm ci` installs it too.');
+    throw new Error('Render tests need playwright-core: run `npm ci` (or `npm install`). Cause: playwright-core does not resolve from this checkout; it is a dev dependency, so it is missing when dependencies were installed with --omit=dev or not at all.');
   }
   server = await createServer({ root: resolve(ROOT, 'demo'), configFile: resolve(ROOT, 'vite.config.js'), logLevel: 'silent', server: { port: 0, host: '127.0.0.1' } });
   await server.listen();

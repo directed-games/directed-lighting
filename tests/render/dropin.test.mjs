@@ -30,7 +30,11 @@ const METAL_BOX = [0.5, 0.53, 0.58, 0.72];
 const SKY_MIN = 60;
 const LAMP_MIN_DIFF = 3;
 const SHADOW_MIN_RISE = 5;
-const METAL_MIN = 30;
+// Metal box controls (same region): no box 221.0, box with the sky environment 181.7, box with
+// scene.environment = null 16.1, matte black box with the environment 40.9. The floor sits between the
+// matte-black control and the reflective box; the drop catches a box that is bright for other reasons.
+const METAL_MIN = 100;
+const METAL_MIN_DROP = 80;
 const TOGGLE_MIN_DIFF = 20;
 // The kit frame after a round trip may differ by frame noise only (0.55), not by a stuck setting.
 const TOGGLE_MAX_RETURN = 2;
@@ -101,6 +105,17 @@ test('a mesh added after setup reflects the sky', async () => {
     await renderFrames(page, FRAMES);
     const box = await regionLuma(page, METAL_BOX);
     assert.ok(box > METAL_MIN, `the metal box added after setup has mean luma ${box.toFixed(1)} (want > ${METAL_MIN}); scene.environment is not set?`);
+    // Control: without the environment the same box must go dark, so its brightness is the sky's reflection.
+    await page.evaluate(() => {
+      const { scene } = window.__dropin.rig;
+      window.__savedEnvironment = scene.environment;
+      scene.environment = null;
+    });
+    await renderFrames(page, FRAMES);
+    const unlit = await regionLuma(page, METAL_BOX);
+    await page.evaluate(() => { window.__dropin.rig.scene.environment = window.__savedEnvironment; });
+    await renderFrames(page, FRAMES);
+    assert.ok(box - unlit > METAL_MIN_DROP, `clearing scene.environment only dropped the metal box from ${box.toFixed(1)} to ${unlit.toFixed(1)} luma (want a drop > ${METAL_MIN_DROP}); the box is not lit by the sky reflection`);
     assert.deepEqual(await settledProblems(opened), []);
   } finally {
     await page.close();
@@ -120,11 +135,12 @@ test('rig.check() passes and the check command exits 0', async () => {
   const outDir = mkdtempSync(join(tmpdir(), 'dropin-check-'));
   const result = await new Promise((done) => {
     execFile(process.execPath, [resolve(ROOT, 'bin/directed-lighting.mjs'), 'check', '--url', url, '--out', outDir], { cwd: ROOT, timeout: 120_000 }, (error, stdout, stderr) => {
-      done({ code: error ? (error.code ?? error.signal) : 0, stdout, stderr });
+      const code = error ? (error.code ?? error.signal) : 0;
+      done({ code, outcome: error && error.killed ? 'timed out after 120 s' : `exited ${code}`, stdout, stderr });
     });
   });
   rmSync(outDir, { recursive: true, force: true });
-  assert.equal(result.code, 0, `directed-lighting check exited ${result.code}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.equal(result.code, 0, `directed-lighting check ${result.outcome}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
 });
 
 test('setEnabled toggles after the first render and comes back to the kit frame', async () => {
