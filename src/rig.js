@@ -737,7 +737,7 @@ export function createDirectedLighting(renderer, scene, camera, {
 
     /** The kit's fixed light pools that adopted game lights drive (sizes from the `pools` option). */
     pools: adopter.pools,
-    /** Every `{ light, reason }` adoptLights has skipped so far ('pool full' or 'unsupported type'). */
+    /** Every `{ light, reason }` adoptLights has skipped ('pool full' or 'unsupported type') and not adopted since. */
     adoptionSkips,
 
     /**

@@ -181,7 +181,7 @@ Pass options as the fourth argument: `createDirectedLighting(renderer, scene, ca
 - `sun: 'add'`: always adds the kit's sun and never touches the game's lights.
 - `sun: 'none'`: no kit sun. The game's lighting stays exactly as it was; the kit adds sky, environment and post.
 
-Verify: `rig.sunSource` is `'game'`, `'kit'` or `'none'`. With `'add'`, check items `duplicate-sun` and `fill-doubled` warn when the game also has a sun or full-strength fills.
+Verify: `rig.sunSource` is `'game'`, `'kit'` or `'none'`. Check item `duplicate-sun` warns when the game has other lit directional lights (`'drive'`: the ones it does not drive; `'add'`: any), and `fill-doubled` warns about full-strength fills with `'add'`.
 
 ### `post`
 
@@ -305,7 +305,7 @@ Caveats:
 - While adopted, game code that reads `light.intensity` gets `0`. So do `light.clone()` and `light.toJSON()`. The value the game last wrote is in `light.userData.directedLighting.intensity`. Search the game for reads of `.intensity` on these lights before adopting them.
 - Adopted point lights lose their shadows. Shadowed spots get the pool's shadow slots first, up to `pools.spotShadows`. Turning `castShadow` off causes a one-time shader recompile (warns once).
 - Adopting a spot with a cookie `map` recompiles shaders once, and again whenever a pool slot switches between a textured and an untextured spot (warns once per light). Give every adopted spot the same map, or keep textured spots unadopted.
-- Pool sizes are set up front with the [`pools`](#pools) option. Lights beyond them are skipped (`reason: 'pool full'`) and stay dark.
+- Pool sizes are set up front with the [`pools`](#pools) option. Lights beyond them are skipped (`reason: 'pool full'`): they are not adopted and keep lighting the scene as ordinary scene lights. Once a slot is free (a bigger `pools` value, or `rig.releaseLights`), call `rig.adoptLights` on them again.
 - A light the game removes from the scene goes dark.
 
 Verify: check items `pools` and `takeover`.
@@ -366,11 +366,11 @@ Every `rig.check()` item, in report order. Each carries a `fix` to apply as writ
 - `foreign-lights-node` (fail): a game material has a `lightsNode` that leaves out a visible game light, so that light does not reach it. The kit never sets one on the game's materials; look for game code (or an older kit version) that does.
 - `actor-merged` (fail): an actor's mesh is inside a merged level shadow, so its shadow stays behind when it moves.
 - `sampler-budget` (fail or warn): a material needs more than 16 texture samplers (fail: it will not compile) or is close to it (warn).
-- `duplicate-sun` (warn): `sun: 'add'` put the kit's sun beside the game's directional light, so there are two suns and double shadows.
+- `duplicate-sun` (warn): `sun: 'add'` put the kit's sun beside the game's directional light, so there are two suns and double shadows; or, with `sun: 'drive'`, the game has other lit directional lights besides the driven one (listed by name), which add their light and shadows to the sun's. Remove them or set their intensity to 0, or, if they are deliberate (a rim light), leave the warning.
 - `fill-doubled` (warn): with `sun: 'add'`, a game ambient or hemisphere light is at full strength on top of the kit's sky light, so shadows look flat.
 - `render-loop` (fail): `post: 'kit'`, but `rig.update()` ran 60 times and `rig.render()` never ran. Replace `renderer.render(scene, camera)` with `rig.render()`.
 - `world-scale` (warn): the scene spans more than `2000 * worldScale` units, so it may be in centimetres and fog, shadows and sky would be too small.
-- `pools` (warn): `adoptLights` skipped lights because a pool was full, so they are dark.
+- `pools` (warn): `adoptLights` skipped lights because a pool was full, so they still light the scene as ordinary scene lights, outside the kit's pools. Make room (bigger `pools`, or `rig.releaseLights`), then call `rig.adoptLights` on the skipped lights again.
 - `takeover` (pass): lists which take-over calls ran (`adoptLights`, `adoptMaterials`, `addLevel`, `addActor`). Informational.
 - `levels` (pass): lists what overhaul merged as static. Read it and make anything that moves an actor.
 

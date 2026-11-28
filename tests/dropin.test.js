@@ -1431,6 +1431,29 @@ describe('rig.check', () => {
     const scene = new THREE.Scene(); scene.add(new THREE.DirectionalLight());
     expect(item(makeTestRig({ scene }).rig, 'duplicate-sun').status).toBe('pass');
   });
+  it("warns duplicate-sun in sun: 'drive' listing the game's other directional lights, cleared by removing or zeroing them", () => {
+    const scene = new THREE.Scene();
+    const main = new THREE.DirectionalLight('#fff', 3); main.castShadow = true; main.name = 'main';
+    const rim = new THREE.DirectionalLight('#fff', 1); rim.name = 'rim';
+    scene.add(main, rim);
+    const { rig } = makeTestRig({ scene });
+    const i = item(rig, 'duplicate-sun');
+    expect(i.status).toBe('warn');
+    expect(i.message).toMatch(/"rim"/);
+    expect(i.message).toMatch(/"main"/);
+    expect(i.fix).toMatch(/leave this warning/);
+    rim.intensity = 0;
+    expect(item(rig, 'duplicate-sun').status).toBe('pass');
+    rim.intensity = 1; scene.remove(rim);
+    expect(item(rig, 'duplicate-sun').status).toBe('pass');
+  });
+  it("clears duplicate-sun with sun: 'add' once the game sun leaves the scene", () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight(); scene.add(gameSun);
+    const { rig } = makeTestRig({ scene, sun: 'add' });
+    expect(item(rig, 'duplicate-sun').status).toBe('warn');
+    scene.remove(gameSun);
+    expect(item(rig, 'duplicate-sun').status).toBe('pass');
+  });
   it("warns duplicate-sun with sun: 'add' beside a game sun", () => {
     const scene = new THREE.Scene(); scene.add(new THREE.DirectionalLight());
     const i = item(makeTestRig({ scene, sun: 'add' }).rig, 'duplicate-sun');
@@ -1506,6 +1529,10 @@ describe('rig.check', () => {
     const i = item(rig, 'pools');
     expect(i.status).toBe('warn');
     expect(i.fix).toMatch(/pools: \{ point: 2 \}/);
+    // A skipped light is not adopted; it keeps lighting the scene as an ordinary light.
+    expect(i.message).not.toMatch(/dark/);
+    expect(i.message).toMatch(/ordinary scene light/);
+    expect(i.fix).toMatch(/rig\.adoptLights\(\[/);
     warn.mockRestore();
   });
   it('clears pools once the skipped light is adopted after a release', () => {
@@ -1516,6 +1543,7 @@ describe('rig.check', () => {
     expect(item(rig, 'pools').status).toBe('warn');
     rig.releaseLights([a]); rig.adoptLights([b]);
     expect(item(rig, 'pools').status).toBe('pass');
+    expect(rig.adoptionSkips.map((x) => x.light)).not.toContain(b);
     warn.mockRestore();
   });
   it('clears pools once the skipped light leaves the scene', () => {

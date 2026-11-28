@@ -142,11 +142,24 @@ function checkSamplerBudget(rig) {
   return pass('sampler-budget', `Every material is under ${report.warnAt} texture samplers.`);
 }
 
+// True when `light` gives light now: positive intensity, visible with every ancestor, and in `scene`.
+function lit(light, scene) {
+  return light.intensity > 0 && shown(light) && inScene(light, scene);
+}
+
 function checkDuplicateSun(rig) {
-  if (rig.sunMode !== 'add' || !rig.otherSuns.length) return pass('duplicate-sun', 'The scene has one sun.');
+  const others = rig.otherSuns.filter((l) => lit(l, rig.scene));
+  if (rig.sunMode === 'none' || !others.length) return pass('duplicate-sun', 'The scene has one sun.');
+  const names = list(others.map(nameOf));
+  if (rig.sunMode === 'add') {
+    return flag('duplicate-sun', 'warn',
+      `sun: 'add' put the kit's sun beside the game's DirectionalLight ${names}, so the scene has two suns and double shadows.`,
+      `Pass sun: 'drive' to createDirectedLighting so the kit drives the game's sun, or remove ${names} from the scene.`);
+  }
+  const driven = rig.sunSource === 'game' ? ` "${rig.sky.sun.name || rig.sky.sun.uuid}"` : ' (the kit\'s own sun)';
   return flag('duplicate-sun', 'warn',
-    `sun: 'add' put the kit's sun beside the game's DirectionalLight ${list(rig.otherSuns.map(nameOf))}, so the scene has two suns and double shadows.`,
-    `Pass sun: 'drive' to createDirectedLighting so the kit drives the game's sun, or remove ${list(rig.otherSuns.map(nameOf))} from the scene.`);
+    `sun: 'drive' drives${driven} as the sun; the game's other DirectionalLight(s) ${names} still light the scene as they are, so their light and shadows add to the sun's.`,
+    `If ${names} are extra suns left over, remove them from the scene or set their intensity = 0; if they are deliberate (a rim or fill light), keep them and leave this warning.`);
 }
 
 function checkFillDoubled(rig) {
@@ -215,8 +228,8 @@ function checkPools(rig) {
   if (count.point) need.push(`point: ${rig.pools.point.length + count.point}`);
   if (count.spot) need.push(`spot: ${rig.pools.spot.length + count.spot}`);
   return flag('pools', 'warn',
-    `adoptLights skipped ${skipped.size} light(s) because the pools were full (${rig.pools.point.length} point, ${rig.pools.spot.length} spot), so they stay dark.`,
-    `Pass pools: { ${need.join(', ')} } to createDirectedLighting, or release lights you no longer need with rig.releaseLights.`);
+    `adoptLights skipped ${skipped.size} light(s) because the pools were full (${rig.pools.point.length} point, ${rig.pools.spot.length} spot), so they still light the scene as ordinary scene lights, outside the kit's pools (each one costs shader work in every lit material).`,
+    `Pass pools: { ${need.join(', ')} } to createDirectedLighting, or release lights you no longer need with rig.releaseLights; then call rig.adoptLights([...skipped]) with the skipped light(s) ${list([...skipped.keys()].map(nameOf), 10)}, e.g. rig.adoptLights(rig.adoptionSkips.filter((s) => s.reason === 'pool full').map((s) => s.light)).`);
 }
 
 function checkTakeover(rig) {

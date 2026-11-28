@@ -23,7 +23,7 @@ function shown(light, scene) {
  * `caps`: `{ point, spot, spotShadows }` pool sizes (shadowed spots cost one sampler each).
  * `ledger`: every adoption is one entry, so a revert gives the game its lights back.
  * `enabled()`: false while the rig shows the game's own look; lights adopted then wait for reapply.
- * `skips`: array that every skip is pushed onto, cumulatively.
+ * `skips`: array that every skip is pushed onto, cumulatively; a light adopted later leaves it.
  *
  * While adopted, `light.intensity` reads 0 (so do clone() and toJSON()): game writes land in
  * `light.userData.directedLighting.intensity`. Shadowed spots get the castShadow slots first; a light removed
@@ -130,6 +130,8 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
         sources[kind].push(source);
         adopted.set(light, { kind, source, entry, state });
         out.adopted.push(light);
+        // A light skipped earlier and adopted now is no longer a skip.
+        for (let i = skips.length - 1; i >= 0; i--) if (skips[i].light === light) skips.splice(i, 1);
       }
       if (unsupported.length) {
         console.warn(`directed-lighting: adoptLights skipped ${unsupported.map(nameOf).join(', ')} (reason 'unsupported type'). Cause: only PointLight or SpotLight objects can drive the kit's pools. Fix: pass only PointLights and SpotLights to rig.adoptLights and keep other lights as they are.`);

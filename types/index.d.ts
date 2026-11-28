@@ -742,7 +742,7 @@ export interface DirectedLightingRig {
   setEnabled(on: boolean): void;
   /** The kit's fixed light pools (sizes from the `pools` option, kit-owned) that adopted game lights drive. */
   readonly pools: { point: THREE.PointLight[]; spot: THREE.SpotLight[] };
-  /** Every light adoptLights has skipped so far, cumulatively. */
+  /** Every light adoptLights has skipped and not adopted since (a later successful adoption removes its entries). */
   readonly adoptionSkips: LightAdoptionSkip[];
   /**
    * Hands the game's PointLights and SpotLights to the kit's fixed pools, so adding lights never recompiles
