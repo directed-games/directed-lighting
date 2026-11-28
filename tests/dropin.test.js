@@ -1555,6 +1555,83 @@ describe('rig.check', () => {
   });
 });
 
+describe('dispose', () => {
+  const gameScene = () => {
+    const scene = new THREE.Scene();
+    const sun = new THREE.DirectionalLight('#ffeedd', 2); sun.name = 'sun'; sun.position.set(3, 10, 2);
+    const fill = new THREE.AmbientLight('#ffffff', 1); fill.name = 'fill';
+    const lamp = new THREE.PointLight('#ffaa66', 5); lamp.name = 'lamp'; lamp.castShadow = true;
+    const glassMaterial = new THREE.MeshStandardMaterial({ name: 'glass' });
+    const window_ = new THREE.Mesh(new THREE.BoxGeometry(), glassMaterial); window_.name = 'window';
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()); crate.name = 'crate';
+    const room = new THREE.Group(); room.name = 'room';
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()); wall.name = 'wall';
+    room.add(wall);
+    scene.add(sun, fill, lamp, window_, crate, room);
+    return { scene, sun, fill, lamp, glassMaterial, window_, crate, room, wall };
+  };
+  const snapshot = (g, renderer) => ({
+    children: [...g.scene.children],
+    all: (() => { const a = []; g.scene.traverse((o) => a.push(o)); return a; })(),
+    environment: g.scene.environment, fogNode: g.scene.fogNode,
+    sun: { colour: g.sun.color.getHex(), intensity: g.sun.intensity, position: g.sun.position.toArray(), castShadow: g.sun.castShadow, mapSize: g.sun.shadow.mapSize.x, target: g.sun.target, targetParent: g.sun.target.parent },
+    fill: g.fill.intensity,
+    lamp: { intensity: g.lamp.intensity, castShadow: g.lamp.castShadow, own: Object.getOwnPropertyDescriptor(g.lamp, 'intensity') },
+    window: { material: g.window_.material, castShadow: g.window_.castShadow, receiveShadow: g.window_.receiveShadow },
+    crate: { castShadow: g.crate.castShadow, receiveShadow: g.crate.receiveShadow },
+    wall: { castShadow: g.wall.castShadow, merged: g.wall.userData.mergedShadow },
+    toneMapping: renderer.toneMapping, exposure: renderer.toneMappingExposure,
+  });
+
+  it('gives the game back its scene, lights, materials and renderer settings, and removes everything the kit added', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const g = gameScene();
+    delete globalThis.__directedLighting;
+    const renderer0 = { toneMapping: THREE.NoToneMapping, toneMappingExposure: 1 };
+    const before = snapshot(g, renderer0);
+    const { rig, renderer } = makeTestRig({ scene: g.scene, environment: null, debug: true });
+    rig.adoptLights([g.lamp]);
+    rig.adoptMaterials(g.window_);
+    rig.addLevel(g.room);
+    rig.addActor(g.crate);
+    for (let i = 0; i < 2; i++) rig.update(1 / 60);
+    expect(g.window_.material).not.toBe(g.glassMaterial);
+    expect(g.fill.intensity).toBeCloseTo(0.35);
+    const owned = [...rig.owned];
+    expect(owned.length).toBeGreaterThan(0);
+    expect(globalThis.__directedLighting).toBe(rig);
+
+    rig.dispose();
+
+    const after = snapshot(g, renderer);
+    expect(after).toEqual({ ...before, toneMapping: renderer0.toneMapping, exposure: renderer0.toneMappingExposure });
+    expect(after.all.filter((o) => owned.includes(o))).toEqual([]);
+    expect(rig.owned.size).toBe(0);
+    expect(globalThis.__directedLighting).toBeUndefined();
+    rig.dispose(); // idempotent
+    expect(snapshot(g, renderer)).toEqual(after);
+
+    // A second rig on the same scene starts from the game's values: the fill is dimmed once.
+    const second = makeTestRig({ scene: g.scene, environment: null }).rig;
+    expect(g.fill.intensity).toBeCloseTo(0.35);
+    second.dispose();
+    expect(g.fill.intensity).toBe(1);
+    warn.mockRestore();
+  });
+
+  it('leaves the game as it is when disposed while disabled', () => {
+    const g = gameScene();
+    const { rig } = makeTestRig({ scene: g.scene });
+    rig.update(1 / 60);
+    rig.setEnabled(false);
+    g.crate.castShadow = true; // the game's own change while the kit is off
+    rig.dispose();
+    expect(g.crate.castShadow).toBe(true);
+    expect(g.fill.intensity).toBe(1);
+    expect(g.scene.children.map((o) => o.name)).toEqual(['sun', 'fill', 'lamp', 'window', 'crate', 'room']);
+  });
+});
+
 describe('debug global', () => {
   it('exposes itself for headless checks only when asked', () => {
     delete globalThis.__directedLighting;

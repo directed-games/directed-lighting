@@ -340,7 +340,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   const volumetricScene = userVolumetricScene || new THREE.Scene();
   const occlusionScene = new THREE.Scene();
 
-  if (enableDust) createDust(scene, quality, sky, { context: ctx, worldScale });
+  const dust = enableDust ? createDust(scene, quality, sky, { context: ctx, worldScale }) : null;
 
   // The mirror composites inside the kit's post, so only post: 'kit' builds it.
   const mirror = kitPost && enableMirror && quality.reflect ? createReflection({
@@ -500,6 +500,8 @@ export function createDirectedLighting(renderer, scene, camera, {
 
   // Before/after toggle. While disabled the ledger holds the game's values and update() runs no kit system.
   let enabled = true;
+  // rig.dispose() ran: the kit is out of the scene for good.
+  let disposed = false;
   // Kit-owned objects hidden by setEnabled(false), with the visibility (and light intensity) each had.
   const hidden = new Map();
   const hideOwned = () => {
@@ -881,7 +883,7 @@ export function createDirectedLighting(renderer, scene, camera, {
      */
     setEnabled(on) {
       on = !!on;
-      if (on === enabled) return;
+      if (disposed || on === enabled) return;
       enabled = on;
       if (enabledFactor) enabledFactor.value = on ? 1 : 0;
       if (!on) {
@@ -1034,16 +1036,42 @@ export function createDirectedLighting(renderer, scene, camera, {
       };
     },
 
+    /**
+     * Takes the kit out of the game for good (scene switches, hot reload): gives back every value the ledger
+     * recorded (environment, fog, lights, shadow flags, materials, tone mapping and exposure; while disabled
+     * the game's values are already in place and are left as they are), removes every kit-owned object from
+     * the scene and frees what the kit created, and clears globalThis.__directedLighting if it is this rig.
+     * Safe to call twice. Afterwards update() does nothing and render() calls renderer.render(scene, camera).
+     */
     dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (enabled) ledger.revert();
+      enabled = false;
+      if (enabledFactor) enabledFactor.value = 0;
       if (pathtraced) { pathtraced.dispose(); pathtraced = null; }
       if (raytracing) { raytracing.dispose(); raytracing = null; }
       if (lightmapper) { lightmapper.dispose(); lightmapper = null; }
+      // After the revert: unloading levels then leaves the game's flags and only drops their ledger records.
       levels.dispose();
       adopter.release();
       debugViews.dispose();
-      if (post) post.dispose();
+      if (post) { post.dispose(); post = null; }
       if (nodeGrade) nodeGrade.dispose();
       if (mirror && mirror.dispose) mirror.dispose();
+      if (dust) dust.dispose();
+      if (contact) contact.dispose();
+      sky.dispose();
+      // Everything left that the kit added (sky, stars, sun, pools, proxies, contact mesh, sun target).
+      for (const o of owned) {
+        o.removeFromParent();
+        if (o.geometry) o.geometry.dispose();
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) m.dispose();
+        if (o.isLight && typeof o.dispose === 'function') o.dispose();
+      }
+      owned.clear();
+      hidden.clear();
+      if (globalThis.__directedLighting === rig) delete globalThis.__directedLighting;
     },
   };
 

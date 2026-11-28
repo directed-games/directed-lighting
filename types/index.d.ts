@@ -798,6 +798,13 @@ export interface DirectedLightingRig {
    * or on the camera when no target is given.
    */
   update(dt?: number, options?: { target?: THREE.Vector3 | null }): void;
+  /**
+   * Takes the kit out for good (scene switch, hot reload): reverts every ledger write (unless disabled, when the
+   * game's values are already in place), removes and frees every kit-owned object, and deletes
+   * globalThis.__directedLighting if it is this rig. Idempotent; afterwards update() does nothing and render()
+   * calls renderer.render(scene, camera).
+   */
+  dispose(): void;
   /** Read-only integration report (see `runChecks`); writes nothing to the scene, the game's objects or the ledger. */
   check(): CheckReport;
   [key: string]: any;

@@ -348,6 +348,14 @@ While disabled:
 - `addLevel`, `removeLevel`, `addActor` and `removeActor` write to the scene immediately, even though the rig is off, so the "before" view is no longer the game's. Make these calls while enabled, or toggle on and off again to refresh it. `adoptLights` and `adoptMaterials` wait for `setEnabled(true)`.
 - With `post: 'node'` the pipeline keeps rendering `rig.outputNode()`, which passes the colour through with the game's tone mapping.
 
+## Removing the kit: `dispose`
+
+`rig.dispose()` takes the kit out of the game for good. Call it before the game drops the scene (a level switch), before creating a new rig on the same scene, and in a hot-reload handler, for example with Vite: `import.meta.hot?.dispose(() => rig.dispose())`.
+
+It reverts every ledger write (environment, fog, the driven sun, dimmed fills, shadow flags, adopted lights and materials, tone mapping and exposure), removes every kit-owned object from the scene (sky, stars, kit sun, light pools, level proxies, contact shadows, dust) and frees their geometry, materials and render targets, and deletes `globalThis.__directedLighting` if it points at this rig. Called while disabled, it leaves the game's current values as they are. Calling it twice does nothing. Afterwards `rig.update()` does nothing and `rig.render()` calls `renderer.render(scene, camera)`; create a new rig to bring the kit back.
+
+Verify: after `rig.dispose()`, no object of the old `rig.owned` is in the scene, and a new `createDirectedLighting` on the same scene dims fills only once (`fill.intensity` is `fillScale` times the game's value, not `fillScale` squared).
+
 ## Troubleshooting
 
 Every `rig.check()` item, in report order. Each carries a `fix` to apply as written.

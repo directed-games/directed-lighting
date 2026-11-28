@@ -50,7 +50,7 @@ Then run `rig.check()` and apply each `fix` until `ok` is true. Options (`sun`, 
 ## What's Inside
 
 - **Turnkey Facade & glTF Auto-Wirer (`directed-lighting/rig`)**:
-  - `createDirectedLighting(renderer, scene, camera, opts)` — single-call orchestrator for sky, daylight, weather, post, volumetrics, auto-exposure, auto-scaler, hybrid BVH ray tracing, GPU lightmapping, path-tracing wipe, and `.dispose()`. Coexists with the game by default; `rig.check()` reports the integration with a fix per item, and `rig.setEnabled(false)` restores the game's own look.
+  - `createDirectedLighting(renderer, scene, camera, opts)` — single-call orchestrator for sky, daylight, weather, post, volumetrics, auto-exposure, auto-scaler, hybrid BVH ray tracing, GPU lightmapping, path-tracing wipe, and `.dispose()`. Coexists with the game by default; `rig.check()` reports the integration with a fix per item, `rig.setEnabled(false)` restores the game's own look, and `rig.dispose()` removes the kit and gives the game back its scene (scene switches, hot reload).
   - `prepareGLTF(gltfOrRoot, rig, rules)` — sets shadow flags, wires `userData.trace` and (without a rig) IBL (never `lightsNode`, so your own lights stay visible), lists opaque meshes in `staticMeshes` (pass static roots to `rig.addLevel` to merge, and moving objects to `rig.addActor`), extracts emissive sources, and detects glass/water/foliage slots (with a rig, hand them over with `rig.adoptMaterials`; without one they are upgraded in place).
 - **Artist Look Workflow (`directed-lighting/presets`, `schemas/look.schema.json`)**:
   - `LOOK_THEMES` — 7 curated themes (`desert-cinema`, `cyberpunk-wet`, `nordic-fog`, `cathedral-chiaroscuro`, `studio-neutral`, `bleach-bypass`, `golden-hour`).
