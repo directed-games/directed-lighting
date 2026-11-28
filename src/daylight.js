@@ -112,7 +112,7 @@ export function createDaylight({
     mixColour(a.sky[2], b.sky[2], t, u.ground.value);
     mixColour(a.haze, b.haze, t, u.haze.value);
     u.glow.value = mixNum(a.glow, b.glow, t);
-    u.density.value = mixNum(a.fog, b.fog, t);
+    u.density.value = mixNum(a.fog, b.fog, t) / (sky.worldScale || 1);
     u.cloudLight.value = mixNum(a.clouds, b.clouds, t);
     u.stars.value = mixNum(a.stars, b.stars, t);
     u.spin.value = (hour / 24) * Math.PI * 2;

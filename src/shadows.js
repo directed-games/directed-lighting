@@ -196,8 +196,10 @@ export const CONTACT = {
 };
 
 /** Single-draw-call instanced soft contact shadows beneath figures or dynamic props. */
-export function createContactShadows(scene, config = CONTACT) {
+export function createContactShadows(scene, config = CONTACT, { worldScale = 1 } = {}) {
   const C = { ...CONTACT, ...config };
+  C.lift *= worldScale;
+  C.fadeHeight *= worldScale;
   const place = new THREE.InstancedBufferAttribute(new Float32Array(C.max * 4), 4);
   const shade = new THREE.InstancedBufferAttribute(new Float32Array(C.max), 1);
   const strength = uniform(C.strength), softness = uniform(C.softness);
@@ -241,6 +243,7 @@ export function createContactShadows(scene, config = CONTACT) {
   }
 
   return {
+    config: C,
     mesh,
     strength,
     softness,

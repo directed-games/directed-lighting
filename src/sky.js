@@ -75,8 +75,10 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   shadowConfig = SUN_SHADOW,
   wind = WIND,
   context: ctx = defaultContext,
+  worldScale = 1,
 } = {}) {
   const A = mergeAtmosphere(atmosphereOverrides);
+  const WS = worldScale;
   const light = {
     sun: { ...DEFAULT_LIGHT.sun, ...(lightInput && lightInput.sun) },
     sky: { ...DEFAULT_LIGHT.sky, ...(lightInput && lightInput.sky) },
@@ -85,7 +87,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   const uSun = uniform(sunDir.clone());
   const colourOf = (hex) => uniform(new THREE.Color(hex));
   const u = {
-    density: uniform(A.density),
+    density: uniform(A.density / WS),
     clouds: uniform(quality.clouds !== false ? 1 : 0),
     gain: uniform(A.skyGain),
     top: colourOf(light.sky.top),
@@ -200,7 +202,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
 
   const fogFactor = Fn(([at, eye]) => {
     const ray = at.sub(eye), dist = ray.length(), dy = ray.y.div(dist.max(0.001));
-    const b = float(A.falloff);
+    const b = float(A.falloff / WS);
     const slope = select(dy.greaterThanEqual(0), dy.max(0.0005), dy.min(-0.0005));
     const amount = u.density.mul(u.murk).mul(u.fogScale).div(b).mul(exp(eye.y.mul(b).negate())).mul(float(1).sub(exp(dist.mul(slope).mul(b).negate()))).div(slope);
     const midPt = eye.add(ray.mul(0.45));
@@ -219,22 +221,22 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   scene.fogNode = quality.fog !== false ? fog(fogColour(positionWorld, cameraPosition), fogFactor(positionWorld, cameraPosition)) : null;
 
   const shadowMap = quality.shadowMap || 2048;
-  const reach = quality.shadowReach || 120;
+  const reach = (quality.shadowReach || 120) * WS;
   const sun = new THREE.DirectionalLight(light.sun.colour, light.sun.intensity);
   sun.castShadow = true;
   sun.shadow.mapSize.set(shadowMap, shadowMap);
-  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 420 });
+  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 420 * WS });
   sun.shadow.bias = shadowConfig.bias;
   sun.shadow.normalBias = shadowConfig.normalBias;
   sun.shadow.radius = shadowConfig.radius;
   scene.add(sun, sun.target);
 
   if ((quality.cascades || 1) > 1) {
-    const near = quality.shadowSplit;
+    const near = quality.shadowSplit && quality.shadowSplit * WS;
     const csm = new CSMShadowNode(sun, {
       cascades: quality.cascades,
-      maxFar: quality.shadowFar || reach,
-      lightMargin: shadowConfig.margin,
+      maxFar: quality.shadowFar ? quality.shadowFar * WS : reach,
+      lightMargin: shadowConfig.margin * WS,
       mode: near ? 'custom' : 'practical',
       customSplitsCallback: (n, nearPlane, far, breaks) => {
         for (let i = 1; i < n; i++) breaks.push(Math.min(0.9, (near * (far / near) ** ((i - 1) / Math.max(1, n - 1))) / far));
@@ -249,7 +251,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const snap = (reach * 2) / shadowMap * 4;
     const x = Math.round(target.x / snap) * snap, z = Math.round(target.z / snap) * snap;
     sun.target.position.set(x, 0, z);
-    sun.position.copy(sun.target.position).addScaledVector(sunDir, 200);
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, 200 * WS);
     sun.target.updateMatrixWorld();
     dome.position.copy(target);
     if (starfield) starfield.follow(target);
@@ -301,16 +303,16 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   return {
     dome, starfield, sun, sunDir, sunUniform: uSun, follow, environment, setLight, dispose,
     setRadius, get radius() { return radius; },
-    uniforms: u, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
+    uniforms: u, worldScale: WS, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
   };
 }
 
 /** GPU-instanced airborne dust motes + low atmospheric haze cards driven by the sky's live uniforms. */
-export function createDust(scene, quality = {}, sky, { atmosphere = null, context: _ctx = defaultContext } = {}) {
+export function createDust(scene, quality = {}, sky, { atmosphere = null, context: _ctx = defaultContext, worldScale = 1 } = {}) {
   const A = atmosphere || (sky && sky.atmosphere) || ATMOSPHERE;
   const u = sky.uniforms;
   const dustScale = quality.dust ?? 1;
-  const D = A.dust, count = Math.round(D.count * dustScale);
+  const D = { ...A.dust, box: A.dust.box * worldScale, height: A.dust.height * worldScale, size: A.dust.size * worldScale }, count = Math.round(D.count * dustScale);
   const group = new THREE.Group();
   group.name = 'dust';
 

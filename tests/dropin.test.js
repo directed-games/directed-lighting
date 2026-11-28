@@ -46,3 +46,13 @@ describe('sky fits the camera', () => {
     expect(camera.far).toBe(1000);
   });
 });
+
+describe("worldScale", () => {
+  it("scales shadows, fog and contact shadows with worldScale", () => {
+    const { rig } = makeTestRig({ worldScale: 100 });
+    const base = makeTestRig().rig;
+    expect(rig.sky.sun.shadow.camera.far).toBeCloseTo(base.sky.sun.shadow.camera.far * 100);
+    expect(rig.sky.uniforms.density.value).toBeCloseTo(base.sky.uniforms.density.value / 100);
+    expect(rig.contact.config.fadeHeight).toBeCloseTo(base.contact.config.fadeHeight * 100);
+  });
+});

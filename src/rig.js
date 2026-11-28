@@ -197,6 +197,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   postConfig = undefined,
   context: userCtx = null,
   environment = 'sky',
+  worldScale = 1,
 } = {}) {
   const ctx = userCtx || createLightingContext();
   const presetKey = query && QUALITY_PRESETS[query.get('quality')] ? query.get('quality') : (QUALITY_PRESETS[preset] ? preset : 'high');
@@ -209,13 +210,13 @@ export function createDirectedLighting(renderer, scene, camera, {
     enableClusteredLighting(renderer, cfg);
   }
 
-  const sky = createSky(scene, renderer, skyConfig, quality);
+  const sky = createSky(scene, renderer, skyConfig, quality, { worldScale });
   // Keep the dome inside the game's far plane (camera.far is read, never written).
   let fittedFar = null;
   const fitSky = () => {
     if (camera.far === fittedFar) return;
     fittedFar = camera.far;
-    sky.setRadius(Math.min(sky.atmosphere.dome, 0.9 * camera.far));
+    sky.setRadius(Math.min(sky.atmosphere.dome * worldScale, 0.9 * camera.far));
   };
   fitSky();
   if (environment !== 'sky' && !(environment && environment.isTexture)) {
@@ -226,7 +227,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   const volumetricScene = userVolumetricScene || new THREE.Scene();
   const occlusionScene = new THREE.Scene();
 
-  if (enableDust) createDust(scene, quality, sky, { context: ctx });
+  if (enableDust) createDust(scene, quality, sky, { context: ctx, worldScale });
 
   const mirror = enableMirror && quality.reflect ? createReflection({
     renderer,
@@ -264,7 +265,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   const warmup = createWarmup(scene, { frames: 3 });
   const autoExposure = createAutoExposure({ enabled: enableAutoExposure });
   const autoScaler = createAutoScaler({ post, renderer, targetFps, enabled: enableAutoScaler, context: ctx });
-  const contact = enableContactShadows ? createContactShadows(scene) : null;
+  const contact = enableContactShadows ? createContactShadows(scene, undefined, { worldScale }) : null;
   if (contact) {
     contact.mesh.userData.trace = false;
     contact.mesh.material.userData.trace = false;

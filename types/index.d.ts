@@ -222,8 +222,8 @@ export const ATMOSPHERE: any;
 export const DEFAULT_LIGHT: any;
 export const PROBES: { cubemapSize: number; near: number; far: number; atLightmapLevel: boolean };
 export const SUN_SHADOW: { margin: number; bias: number; normalBias: number; radius: number };
-export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: { atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext }): any;
-export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext }): THREE.Group & { dispose(): void };
+export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: { atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext; worldScale?: number }): any;
+export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { dispose(): void };
 
 export const STARFIELD_DEFAULTS: {
   count: number;
@@ -429,7 +429,7 @@ export function mirrorInstances(root: THREE.Object3D, meshes: THREE.InstancedMes
 export function mergeInstanceShadows(root: THREE.Object3D, entries: any[], sun?: THREE.Light): { merged: number; proxies: THREE.Mesh[]; triangles: number };
 export function mergeStillShadows(root: THREE.Object3D, meshes: THREE.Object3D[], sun?: THREE.Light): { merged: number; proxies: THREE.Mesh[]; triangles: number };
 export const CONTACT: { max: number; strength: number; softness: number; lift: number; fadeHeight: number };
-export function createContactShadows(scene: THREE.Scene, config?: Partial<typeof CONTACT>): any;
+export function createContactShadows(scene: THREE.Scene, config?: Partial<typeof CONTACT>, options?: { worldScale?: number }): any;
 
 export function createAudit(options: any): () => Record<string, any>;
 export const CONTROLS: any;
@@ -588,7 +588,7 @@ export interface Ledger {
   original(target: object, key: string): any;
 }
 export function createLedger(): Ledger;
-export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: { environment?: 'sky' | THREE.Texture; [key: string]: any }): any;
+export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: { environment?: 'sky' | THREE.Texture; /** Scene units per metre (100 for centimetres). Default 1. */ worldScale?: number; [key: string]: any }): any;
 
 // Shaders
 export const BAKED_FLOOR: { occlusion: number; sky: number };
