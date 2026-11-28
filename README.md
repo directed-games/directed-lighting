@@ -47,6 +47,10 @@ renderer.setAnimationLoop(() => {
   - `createPost`, `displayOf`, `createColorGradeUniforms`, `applyLiveColorGrade`, `parseCubeLUT`, `createAutoExposure`, `createReflection`, `createControls` (`F2`).
   - `directed-lighting/shaders`: `SkyReflection`, `applyBakedLight`, `createLayeredSurfaceMaterial`, `createEmissiveMaterial`, `createFoliageMaterial`, `createSpills`, `createWaterMaterial`, `createGlassMaterial`, `createSubsurfaceMaterial`.
 
+## License & Contributing
+
+Released under the [MIT License](LICENSE): free to use, change, and ship in commercial or non-commercial projects, as long as the copyright and license notice stay with the code. Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Running the Demo, Tests & CLI
 
 ```sh

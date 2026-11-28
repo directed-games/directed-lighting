@@ -2,6 +2,15 @@
   "name": "directed-lighting",
   "version": "0.3.0",
   "description": "Complete standalone WebGPU lighting, GI, hybrid BVH ray tracing, GPU lightmapping, volumetrics, photometric IES/Projector lights, look presets, post-processing, and TSL shader pack (Three.js r187).",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/idnn-productions/directed-lighting.git"
+  },
+  "homepage": "https://github.com/idnn-productions/directed-lighting#readme",
+  "bugs": {
+    "url": "https://github.com/idnn-productions/directed-lighting/issues"
+  },
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",
@@ -53,7 +62,8 @@
     "bin",
     "schemas",
     "types",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 8785",
