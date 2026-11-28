@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
-import { float, vec4 } from 'three/tsl';
+import { float, vec4, lights } from 'three/tsl';
 import { createLedger } from '../src/ledger.js';
 import { SHADOW_ONLY } from '../src/shadows.js';
 import { makeTestRig } from './helpers/rig.js';
@@ -1231,5 +1231,219 @@ describe('overhaul', () => {
     expect(rig.overhaul.levels).toEqual([house]);
     expect(shutter.userData.mergedShadow).toBeFalsy();
     add.mockRestore();
+  });
+});
+
+describe('rig.check', () => {
+  const item = (rig, id) => rig.check().items.find((i) => i.id === id);
+  const mesh = (name, material = new THREE.MeshStandardMaterial(), geometry = new THREE.BoxGeometry()) => {
+    const m = new THREE.Mesh(geometry, material); m.name = name; return m;
+  };
+  const texturedMaterial = (name, count) => {
+    const m = new THREE.MeshPhysicalMaterial({ name }), t = new THREE.Texture();
+    const keys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'clearcoatMap', 'clearcoatNormalMap',
+      'clearcoatRoughnessMap', 'sheenColorMap', 'sheenRoughnessMap', 'transmissionMap', 'thicknessMap', 'iridescenceMap',
+      'iridescenceThicknessMap', 'specularColorMap', 'specularIntensityMap', 'anisotropyMap', 'alphaMap', 'bumpMap'];
+    for (const k of keys.slice(0, count)) m[k] = t;
+    return m;
+  };
+
+  it('lists every item in table order, ok while nothing fails', () => {
+    const { rig } = makeTestRig();
+    const report = rig.check();
+    expect(report.items.map((i) => i.id)).toEqual(['sky-radius', 'environment', 'foreign-lights-node', 'actor-merged', 'sampler-budget',
+      'duplicate-sun', 'fill-doubled', 'render-loop', 'world-scale', 'pools', 'takeover', 'levels']);
+    expect(report.ok).toBe(true);
+    for (const i of report.items) {
+      expect(['pass', 'warn', 'fail']).toContain(i.status);
+      expect(typeof i.message).toBe('string');
+    }
+  });
+  it('is read-only: it writes nothing to the scene or the ledger', () => {
+    const { rig, scene } = makeTestRig();
+    const wall = mesh('wall'); wall.geometry.boundingBox = null; scene.add(wall);
+    const set = vi.spyOn(rig.ledger, 'set'), add = vi.spyOn(scene, 'add');
+    const children = scene.children.length, env = scene.environment;
+    rig.check();
+    expect(set).not.toHaveBeenCalled(); expect(add).not.toHaveBeenCalled();
+    expect(scene.children.length).toBe(children); expect(scene.environment).toBe(env);
+    expect(wall.geometry.boundingBox).toBeNull();
+  });
+
+  it('passes sky-radius when the dome fits the far plane', () => {
+    const { rig } = makeTestRig({ far: 1000 });
+    expect(item(rig, 'sky-radius').status).toBe('pass');
+  });
+  it('fails sky-radius when the camera far plane is too short', () => {
+    const { rig } = makeTestRig({ far: 1000 });
+    rig.sky.setRadius(5000);
+    const i = item(rig, 'sky-radius');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/camera\.far/);
+    expect(rig.check().ok).toBe(false);
+  });
+
+  it('passes environment when scene.environment is set, noting a respected one', () => {
+    expect(item(makeTestRig().rig, 'environment').status).toBe('pass');
+    const scene = new THREE.Scene(); scene.environment = new THREE.Texture();
+    const i = item(makeTestRig({ scene }).rig, 'environment');
+    expect(i.status).toBe('pass');
+    expect(i.message).toMatch(/game's own/);
+  });
+  it('fails environment when scene.environment is null while enabled', () => {
+    const { rig, scene } = makeTestRig();
+    scene.environment = null;
+    const i = item(rig, 'environment');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/scene\.environment/);
+  });
+
+  it('passes foreign-lights-node when game materials have no lightsNode', () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(new THREE.PointLight(), mesh('crate'));
+    expect(item(rig, 'foreign-lights-node').status).toBe('pass');
+  });
+  it('fails foreign-lights-node when a game lightsNode leaves out a visible game light', () => {
+    const { rig, scene } = makeTestRig();
+    const a = new THREE.PointLight(), b = new THREE.PointLight(); scene.add(a, b);
+    const material = new THREE.MeshStandardNodeMaterial({ name: 'crateMat' });
+    material.lightsNode = lights([a]);
+    scene.add(mesh('crate', material));
+    const i = item(rig, 'foreign-lights-node');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/crateMat/); expect(i.fix).toMatch(/lightsNode/);
+  });
+
+  it('passes actor-merged when no actor is merged', () => {
+    const { rig, scene } = makeTestRig();
+    const door = mesh('door'); scene.add(door); rig.addActor(door);
+    expect(item(rig, 'actor-merged').status).toBe('pass');
+  });
+  it('fails actor-merged when an actor mesh is in a shadow merge', () => {
+    const { rig, scene } = makeTestRig();
+    const group = new THREE.Group(), door = mesh('door'); group.add(door); scene.add(group);
+    rig.addActor(group);
+    door.userData.mergedShadow = true;
+    const i = item(rig, 'actor-merged');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/removeLevel/); expect(i.fix).toMatch(/addActor/);
+  });
+
+  it('passes sampler-budget with light materials', () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(mesh('crate'));
+    expect(item(rig, 'sampler-budget').status).toBe('pass');
+  });
+  it('fails sampler-budget over 16 samplers, naming the material', () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(mesh('crate', texturedMaterial('heavyMat', 20)));
+    const i = item(rig, 'sampler-budget');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/heavyMat/);
+  });
+  it('warns sampler-budget near 16 samplers, naming the material', () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(mesh('crate', texturedMaterial('nearMat', 10)));
+    expect(rig.inspectMaterials().materials.find((m) => m.name === 'nearMat').status).toBe('warn');
+    const i = item(rig, 'sampler-budget');
+    expect(i.status).toBe('warn');
+    expect(i.fix).toMatch(/nearMat/);
+  });
+
+  it('passes duplicate-sun when the kit drives the game sun', () => {
+    const scene = new THREE.Scene(); scene.add(new THREE.DirectionalLight());
+    expect(item(makeTestRig({ scene }).rig, 'duplicate-sun').status).toBe('pass');
+  });
+  it("warns duplicate-sun with sun: 'add' beside a game sun", () => {
+    const scene = new THREE.Scene(); scene.add(new THREE.DirectionalLight());
+    const i = item(makeTestRig({ scene, sun: 'add' }).rig, 'duplicate-sun');
+    expect(i.status).toBe('warn');
+    expect(i.fix).toMatch(/sun: 'drive'/);
+  });
+
+  it('passes fill-doubled when the kit dims the fills', () => {
+    const scene = new THREE.Scene(); scene.add(new THREE.AmbientLight('#fff', 1));
+    expect(item(makeTestRig({ scene }).rig, 'fill-doubled').status).toBe('pass');
+  });
+  it("warns fill-doubled with sun: 'add' and a fill at full intensity", () => {
+    const scene = new THREE.Scene(); scene.add(new THREE.HemisphereLight('#fff', '#000', 1));
+    const i = item(makeTestRig({ scene, sun: 'add' }).rig, 'fill-doubled');
+    expect(i.status).toBe('warn');
+    expect(i.fix).toMatch(/fillScale/);
+  });
+
+  it('passes render-loop when rig.render() is called', () => {
+    const { rig } = makeTestRig({ post: 'kit' });
+    rig.post.render = () => {};
+    for (let i = 0; i < 60; i++) { rig.update(1 / 60); rig.render(); }
+    expect(item(rig, 'render-loop').status).toBe('pass');
+  });
+  it('fails render-loop when rig.render() is never called', () => {
+    const { rig } = makeTestRig({ post: 'kit' });
+    for (let i = 0; i < 60; i++) rig.update(1 / 60);
+    const i = item(rig, 'render-loop');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/rig\.render\(\)/);
+  });
+  it('passes render-loop while disabled', () => {
+    const { rig } = makeTestRig({ post: 'kit' });
+    for (let i = 0; i < 60; i++) rig.update(1 / 60);
+    rig.setEnabled(false);
+    expect(item(rig, 'render-loop').status).toBe('pass');
+  });
+
+  it('passes world-scale for a metre-sized scene', () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(mesh('house', undefined, new THREE.BoxGeometry(100, 10, 100)));
+    expect(item(rig, 'world-scale').status).toBe('pass');
+  });
+  it('warns world-scale when the game scene is far larger than worldScale suggests', () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(mesh('city', undefined, new THREE.BoxGeometry(5000, 10, 5000)));
+    const i = item(rig, 'world-scale');
+    expect(i.status).toBe('warn');
+    expect(i.fix).toMatch(/worldScale: 100/);
+  });
+
+  it('passes pools when every adopted light fits', () => {
+    const { rig, scene } = makeTestRig({ pools: { point: 2, spot: 0, spotShadows: 0 } });
+    const a = new THREE.PointLight(); scene.add(a); rig.adoptLights([a]);
+    expect(item(rig, 'pools').status).toBe('pass');
+  });
+  it('warns pools when adoptLights skipped a light for a full pool, naming the pools value', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const a = new THREE.PointLight(), b = new THREE.PointLight(); scene.add(a, b);
+    rig.adoptLights([a, b]);
+    const i = item(rig, 'pools');
+    expect(i.status).toBe('warn');
+    expect(i.fix).toMatch(/pools: \{ point: 2 \}/);
+    warn.mockRestore();
+  });
+
+  it('reports takeover as a pass listing the calls used', () => {
+    const { rig, scene } = makeTestRig();
+    expect(item(rig, 'takeover').message).toMatch(/none/i);
+    const door = mesh('door'); scene.add(door);
+    rig.addActor(door); rig.adoptMaterials(door);
+    const i = item(rig, 'takeover');
+    expect(i.status).toBe('pass');
+    expect(i.message).toMatch(/adoptMaterials/); expect(i.message).toMatch(/addActor/);
+    expect(i.message).not.toMatch(/addLevel/);
+    expect(i.fix).toBeNull();
+  });
+
+  it('reports levels as overhaul off without overhaul', () => {
+    const i = item(makeTestRig().rig, 'levels');
+    expect(i.status).toBe('pass');
+    expect(i.message).toBe('overhaul off');
+  });
+  it('lists overhaul levels by name, pointing at actors', () => {
+    const scene = new THREE.Scene();
+    const house = new THREE.Group(); house.name = 'house'; house.add(mesh('walls')); scene.add(house);
+    const i = item(makeTestRig({ scene, overhaul: true }).rig, 'levels');
+    expect(i.status).toBe('pass');
+    expect(i.message).toMatch(/house/);
+    expect(i.fix).toMatch(/actors/);
   });
 });

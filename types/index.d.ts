@@ -780,8 +780,39 @@ export interface DirectedLightingRig {
   prepareGLTF(gltfOrRoot: any, options?: { actors?: THREE.Object3D[]; animations?: THREE.AnimationClip[]; [key: string]: any }): ReturnType<typeof prepareGLTF>;
   /** The levels and actors overhaul has added so far, across creation and every rig.prepareGLTF; null without `overhaul`. */
   readonly overhaul: { levels: THREE.Object3D[]; actors: THREE.Object3D[] } | null;
+  /** The `sun` option in effect. */
+  readonly sunMode: 'drive' | 'add' | 'none';
+  /** The `fillScale` option. */
+  readonly fillScale: number;
+  /** The `worldScale` option (scene units per metre). */
+  readonly worldScale: number;
+  /** Calls since creation of each entry point (overhaul's own take-over calls included). */
+  readonly calls: { readonly update: number; readonly render: number; readonly adoptLights: number; readonly adoptMaterials: number; readonly addLevel: number; readonly addActor: number };
+  /** True while `light` is adopted into the kit's pools. */
+  isAdopted(light: THREE.Light): boolean;
+  /** Read-only integration report (see `runChecks`); writes nothing to the scene, the game's objects or the ledger. */
+  check(): CheckReport;
   [key: string]: any;
 }
+export type CheckId =
+  | 'sky-radius' | 'environment' | 'foreign-lights-node' | 'actor-merged' | 'sampler-budget' | 'duplicate-sun'
+  | 'fill-doubled' | 'render-loop' | 'world-scale' | 'pools' | 'takeover' | 'levels';
+export interface CheckItem {
+  id: CheckId;
+  status: 'pass' | 'warn' | 'fail';
+  /** One or two plain sentences on what was found. */
+  message: string;
+  /** An exact instruction to apply as written, or null when there is nothing to do. */
+  fix: string | null;
+}
+export interface CheckReport {
+  /** False only when an item is 'fail'. */
+  ok: boolean;
+  /** Every check, always in the same order. */
+  items: CheckItem[];
+}
+/** Runs every integration check on `rig` (read-only); `rig.check()` calls it. */
+export function runChecks(rig: DirectedLightingRig): CheckReport;
 export interface OverhaulOptions {
   /** Objects that move but are neither skinned nor animated by a clip; each becomes an actor once it is in the scene. */
   actors?: THREE.Object3D[];

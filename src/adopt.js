@@ -101,6 +101,9 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
   return {
     pools: { point, spot },
 
+    /** True while `light` is adopted (released lights are not). */
+    isAdopted(light) { return adopted.has(light); },
+
     adopt(lights = []) {
       const out = { adopted: [], skipped: [] };
       const full = { point: 0, spot: 0 };

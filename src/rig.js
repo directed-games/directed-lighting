@@ -23,6 +23,7 @@ import { createLightAdopter, adoptMaterials, detectMaterials, DEFAULT_GLTF_PATTE
 import { enableClusteredLighting } from './photometric.js';
 import { serializeLook, applyLookPreset, decodeLookFromParam } from './presets.js';
 import { inspectMaterials, createDebugViewController } from './diagnostics.js';
+import { runChecks } from './check.js';
 import { createGPULightMapper } from './lightmapper.js';
 import { createRayTracedLighting } from './raytracing.js';
 
@@ -426,6 +427,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   let lightmapper = null;
   let lastFrameMs = typeof performance !== 'undefined' ? performance.now() : 0;
   const defaultFollow = new THREE.Vector3();
+  // How often each entry point ran since creation (overhaul's own take-over calls count too); read by check().
+  const calls = { update: 0, render: 0, adoptLights: 0, adoptMaterials: 0, addLevel: 0, addActor: 0 };
 
   // Marks objects the kit added (and their descendants) so coexist passes such as autoShadows skip them.
   const own = (object) => { object.traverse((o) => owned.add(o)); };
@@ -697,6 +700,14 @@ export function createDirectedLighting(renderer, scene, camera, {
     get sunSource() { return sunSource; },
     /** The game's directional lights the kit does not drive. */
     otherSuns,
+    /** The `sun` option in effect: 'drive', 'add' or 'none'. */
+    sunMode,
+    /** The `fillScale` option: what the kit multiplies the game's ambient and hemisphere fills by. */
+    fillScale,
+    /** The `worldScale` option: scene units per metre. */
+    worldScale,
+    /** Calls since creation of update, render, adoptLights, adoptMaterials, addLevel and addActor. */
+    calls,
     /** @internal Marks an object the kit added after construction (and its descendants) as kit-owned. */
     own,
 
@@ -720,7 +731,13 @@ export function createDirectedLighting(renderer, scene, camera, {
      * per light). Give every adopted spot the same map, or keep textured spots unadopted.
      */
     adoptLights(lights) {
+      calls.adoptLights++;
       return adopter.adopt(lights);
+    },
+
+    /** True while `light` is adopted into the kit's pools. */
+    isAdopted(light) {
+      return adopter.isAdopted(light);
     },
 
     /** Gives adopted lights (all of them without an argument) back to the game with their last intensity. */
@@ -735,6 +752,7 @@ export function createDirectedLighting(renderer, scene, camera, {
 
     /** Merges `root`'s static meshes (actors excluded) into one set of shadow and depth proxies. */
     addLevel(root) {
+      calls.addLevel++;
       levels.addLevel(root);
       if (raytracing) raytracing.rebuild(scene);
     },
@@ -746,7 +764,10 @@ export function createDirectedLighting(renderer, scene, camera, {
     },
 
     /** Marks `object` as moving: takes it out of any level merge and gives it a contact shadow. */
-    addActor(object) { levels.addActor(object); },
+    addActor(object) {
+      calls.addActor++;
+      levels.addActor(object);
+    },
 
     /** Stops treating `object` as moving; a level it sits under merges it again. */
     removeActor(object) { levels.removeActor(object); },
@@ -803,6 +824,7 @@ export function createDirectedLighting(renderer, scene, camera, {
      * materials are left alone; a mixed glass and opaque mesh keeps casting shadows.
      */
     adoptMaterials(gltfOrRoot, opts = {}) {
+      calls.adoptMaterials++;
       const root = gltfOrRoot && gltfOrRoot.scene ? gltfOrRoot.scene : gltfOrRoot;
       // The shadow scan gives these meshes their flags first, so it never overrides the upgrade's own later.
       if (autoShadows && root && root.traverse) {
@@ -924,6 +946,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     },
 
     update(dt = 1 / 60, { target = defaultFollow } = {}) {
+      calls.update++;
       const now = typeof performance !== 'undefined' ? performance.now() : lastFrameMs + dt * 1000;
       const frameMs = now - lastFrameMs;
       lastFrameMs = now;
@@ -963,6 +986,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     },
 
     render() {
+      calls.render++;
       if (postMode === 'node') {
         throw new Error("rig.render: post: 'node' renders through your pipeline; call renderPipeline.render() and set pipeline.outputColorTransform = false. Cause: with post: 'node' the kit builds no pipeline of its own. Fix: set pipeline.outputNode = rig.outputNode(scenePassColour) and call pipeline.render() each frame instead of rig.render(), or pass post: 'kit' to let the kit render.");
       }
@@ -976,6 +1000,14 @@ export function createDirectedLighting(renderer, scene, camera, {
         post.render();
         warmup.step();
       }
+    },
+
+    /**
+     * Read-only integration report: each item is pass, warn or fail with a `fix` to apply as written.
+     * `ok` is false only when an item fails. See runChecks in check.js.
+     */
+    check() {
+      return runChecks(rig);
     },
 
     audit() {
