@@ -258,7 +258,7 @@ Verify: check item `environment` fails when `scene.environment` is null while th
 
 ### `autoShadows`
 
-Default `true`: on the first update and every 60th after, the game's new meshes with any non-transparent material get `castShadow` and `receiveShadow`. Pass `autoShadows: false` when the game sets its own shadow flags.
+Default `true`: on the first update and every 60th after, the game's new meshes with any non-transparent material get `castShadow` and `receiveShadow`. A mesh skipped because every material was transparent is tested again on later scans. A mesh the game removes from the scene is dropped from `rig.ledger` on the next scan (unless it belongs to a level), so spawned and destroyed objects are not kept alive; one added back later keeps the flags it had. Pass `autoShadows: false` when the game sets its own shadow flags.
 
 Verify: no check item covers it. Read `mesh.castShadow` on a few game meshes.
 

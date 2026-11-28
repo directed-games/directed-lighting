@@ -1555,6 +1555,48 @@ describe('rig.check', () => {
   });
 });
 
+describe('auto shadows over time', () => {
+  const scan = (rig) => { for (let i = 0; i < 60; i++) rig.update(1 / 60); };
+  it('forgets a mesh the game removed from the scene on the next scan, and keeps the ones still there', () => {
+    const { rig, scene } = makeTestRig();
+    const spawned = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    const stays = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    scene.add(spawned, stays);
+    rig.update(1 / 60);
+    expect(rig.ledger.has(spawned, 'castShadow')).toBe(true);
+    scene.remove(spawned);
+    scan(rig);
+    expect(rig.ledger.has(spawned, 'castShadow')).toBe(false);
+    expect(rig.ledger.has(stays, 'castShadow')).toBe(true);
+    // The toggle no longer writes into the removed mesh.
+    spawned.castShadow = true;
+    rig.setEnabled(false);
+    expect(spawned.castShadow).toBe(true);
+    expect(stays.castShadow).toBe(false);
+  });
+  it('keeps the records of a level mesh that is out of the scene until removeLevel', () => {
+    const { rig, scene } = makeTestRig();
+    const room = new THREE.Group(), wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    room.add(wall); scene.add(room);
+    rig.update(1 / 60);
+    rig.addLevel(room);
+    scene.remove(room);
+    scan(rig);
+    expect(rig.ledger.has(wall, 'castShadow')).toBe(true);
+  });
+  it('gives shadows to a mesh that was transparent when first scanned once it turns opaque', () => {
+    const { rig, scene } = makeTestRig();
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ transparent: true }));
+    scene.add(glass);
+    rig.update(1 / 60);
+    expect(glass.castShadow).toBe(false);
+    glass.material.transparent = false;
+    scan(rig);
+    expect(glass.castShadow).toBe(true);
+    expect(glass.receiveShadow).toBe(true);
+  });
+});
+
 describe('dispose', () => {
   const gameScene = () => {
     const scene = new THREE.Scene();

@@ -461,14 +461,19 @@ export function createDirectedLighting(renderer, scene, camera, {
   scene.traverse((o) => { if (!gameObjects.has(o)) owned.add(o); });
 
   // Gives the game's meshes sun shadows: on the first update and every 60th after, each mesh not
-  // owned by the kit and not yet seen casts and receives, unless every material slot is transparent.
-  const shadowSeen = new Set();
+  // owned by the kit and not yet given them casts and receives, unless every material slot is transparent.
+  // A skipped mesh (all transparent, no material, or merged) is tested again on later scans. Weak, so a
+  // mesh the game drops is not kept alive here.
+  const shadowSeen = new WeakSet();
+  // Game meshes the last scan found in the scene. One missing on the next scan (and in no level) left the
+  // game: its ledger records are dropped, so the ledger does not keep it alive or write into it on toggle.
+  const tracked = new Set();
   let shadowFrame = 0;
   const giveShadows = (o) => {
-    shadowSeen.add(o);
     if (!o.material || o.userData.mergedShadow) return;
     const slots = Array.isArray(o.material) ? o.material : [o.material];
     if (slots.every((m) => !m || m.transparent)) return;
+    shadowSeen.add(o);
     // While disabled (rig.adoptMaterials can run then) the flags are recorded and wait for reapply.
     for (const key of ['castShadow', 'receiveShadow']) {
       if (o[key]) continue;
@@ -477,10 +482,24 @@ export function createDirectedLighting(renderer, scene, camera, {
     }
   };
   const scanShadows = () => {
+    const present = new Set();
     scene.traverse((o) => {
-      if (!o.isMesh || owned.has(o) || shadowSeen.has(o)) return;
-      giveShadows(o);
+      if (!o.isMesh || owned.has(o)) return;
+      present.add(o);
+      if (autoShadows && !shadowSeen.has(o)) giveShadows(o);
     });
+    const roots = levelRoots();
+    for (const o of tracked) {
+      if (present.has(o)) continue;
+      // A level's meshes keep their records until removeLevel (which forgets them), even out of the scene.
+      if (roots.some((r) => isUnder(o, r))) continue;
+      ledger.forget(o);
+      ledger.forget(o.userData);
+      if (Array.isArray(o.material)) ledger.forget(o.material);
+      shadowSeen.delete(o);
+    }
+    tracked.clear();
+    for (const o of present) tracked.add(o);
   };
 
   // Levels merge into shadow/depth proxies through the ledger; actors stay unmerged with contact shadows.
@@ -992,7 +1011,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (shadowFrame++ % 60 === 0) {
         findLateSun();
         dimFills();
-        if (autoShadows) scanShadows();
+        scanShadows();
       }
     },
 
