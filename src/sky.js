@@ -245,7 +245,9 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
         position: next.position.clone(), targetPosition: target.position.clone(),
       };
       ledger.add({
-        apply() {},
+        // Colour, intensity and positions are rewritten next frame; the shadow bounds the ledger just
+        // reapplied need a fresh projection, since ShadowNode only rebuilds it once, in setup.
+        apply() { next.shadow.camera.updateProjectionMatrix(); },
         revert() {
           next.color.copy(saved.colour);
           next.intensity = saved.intensity;
@@ -311,9 +313,11 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   // Sets `object`'s local position so it sits at `world`, whatever its parent's transform.
   const place = (object, world) => {
     object.position.copy(world);
-    if (object.parent) {
-      object.parent.updateMatrixWorld();
-      object.parent.worldToLocal(object.position);
+    // Refresh only the parent's ancestor chain, never its other children (the whole scene for a root light).
+    const parent = object.parent;
+    if (parent) {
+      parent.updateWorldMatrix(true, false);
+      parent.worldToLocal(object.position);
     }
   };
   function follow(target) {

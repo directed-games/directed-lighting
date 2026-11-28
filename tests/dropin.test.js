@@ -182,8 +182,33 @@ describe('sun option', () => {
   it('adopts a game sun that appears after creation', () => {
     const { rig, scene } = makeTestRig({ sun: 'drive' });
     const late = new THREE.DirectionalLight('#fff', 3); scene.add(late);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     for (let i = 0; i < 61; i++) rig.update(1 / 60);
+    warn.mockRestore();
     expect(rig.sky.sun).toBe(late);
+  });
+  it('dims fills that arrive after creation once, on the scan', () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    const hemi = new THREE.HemisphereLight('#fff', '#000', 1);
+    scene.add(new THREE.DirectionalLight('#fff', 2), hemi);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 122; i++) rig.update(1 / 60);
+    warn.mockRestore();
+    expect(hemi.intensity).toBeCloseTo(0.35);
+    rig.ledger.revert();
+    expect(hemi.intensity).toBe(1);
+  });
+  it('follows a root-level sun without updating the whole scene', () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight('#fff', 2);
+    const deep = new THREE.Object3D(); scene.add(gameSun, new THREE.Group().add(deep));
+    const { rig } = makeTestRig({ scene });
+    const sceneSpy = vi.spyOn(scene, 'updateMatrixWorld'), deepSpy = vi.spyOn(deep, 'updateMatrixWorld');
+    rig.update(1 / 60, { target: new THREE.Vector3(5, 0, 5) });
+    expect(sceneSpy).not.toHaveBeenCalled();
+    expect(deepSpy).not.toHaveBeenCalled();
+    scene.updateMatrixWorld(true);
+    const dir = gameSun.getWorldPosition(new THREE.Vector3()).sub(gameSun.target.getWorldPosition(new THREE.Vector3())).normalize();
+    expect(dir.distanceTo(rig.sky.sunDir.clone().normalize())).toBeLessThan(1e-3);
   });
   it('removes its own sun when it adopts a late game sun, and warns once naming it', () => {
     const { rig, scene } = makeTestRig({ sun: 'drive' });
@@ -233,6 +258,12 @@ describe('sun option', () => {
     const { rig } = makeTestRig({ scene, preset: 'ultra' });
     for (let i = 0; i < 3; i++) rig.update(1 / 60, { target: new THREE.Vector3(40, 0, 40) });
     expect(gameSun.castShadow).toBe(true);
+    expect(gameSun.target.parent).toBe(scene);
+    const kitProjection = cam.projectionMatrix.clone();
+    rig.ledger.revert();
+    expect(cam.projectionMatrix.equals(kitProjection)).toBe(false);
+    rig.ledger.reapply();
+    expect(cam.projectionMatrix.equals(kitProjection)).toBe(true);
     expect(gameSun.target.parent).toBe(scene);
     rig.ledger.revert();
     expect(gameSun.color.getHex()).toBe(before.colour);

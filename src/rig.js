@@ -253,13 +253,17 @@ export function createDirectedLighting(renderer, scene, camera, {
   if (driven) gameObjects.add(driven.target);
   let sunSource = driven ? 'game' : (sunMode === 'none' ? 'none' : 'kit');
   const otherSuns = gameSuns.filter((l) => l !== driven);
-  if (sunMode === 'drive' && !gameEnvironment) {
-    // The kit's sky environment already fills the shadows; the game's flat fill would double it.
-    // A game that keeps its own scene.environment gets no kit fill, so its lights stay as they are.
+  // The kit's sky environment already fills the shadows; the game's flat fill would double it.
+  // A game that keeps its own scene.environment gets no kit fill, so its lights stay as they are.
+  // Runs at creation and on every shadow scan; the ledger guard dims each fill once.
+  const dimFills = () => {
+    if (sunMode !== 'drive' || gameEnvironment) return;
     scene.traverse((o) => {
-      if (o.isAmbientLight || o.isHemisphereLight) ledger.set(o, 'intensity', o.intensity * fillScale);
+      if (!(o.isAmbientLight || o.isHemisphereLight) || owned.has(o) || ledger.has(o, 'intensity')) return;
+      ledger.set(o, 'intensity', o.intensity * fillScale);
     });
-  }
+  };
+  dimFills();
 
   const sky = createSky(scene, renderer, skyConfig, quality, {
     worldScale,
@@ -390,6 +394,8 @@ export function createDirectedLighting(renderer, scene, camera, {
     if (removed) { owned.delete(removed); owned.delete(removed.target); }
     sunSource = 'game';
     for (const l of found) if (l !== next && !otherSuns.includes(l)) otherSuns.push(l);
+    const listed = otherSuns.indexOf(next);
+    if (listed !== -1) otherSuns.splice(listed, 1);
     console.warn(`directed-lighting: now driving the game's DirectionalLight "${next.name || next.uuid}" as the sun and removed the kit's own sun (sun: 'drive'). Cause: the light was added after createDirectedLighting, so the kit lit the scene with its own sun until now and materials recompile once. Fix: add your sun before creating the rig, or pass sun: 'add' to keep both or sun: 'none' to keep only yours.`);
   };
 
@@ -512,6 +518,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (contact) contact.commit();
       if (shadowFrame++ % 60 === 0) {
         findLateSun();
+        dimFills();
         if (autoShadows) scanShadows();
       }
     },
