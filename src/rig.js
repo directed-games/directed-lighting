@@ -1,6 +1,7 @@
 // Turnkey high-level facade (`createDirectedLighting`) and drop-in glTF enhancer (`prepareGLTF`)
 // so any Three.js r187 WebGPU app can boot the entire directed-lighting stack in ~10 lines of code.
 import * as THREE from 'three/webgpu';
+import { uniform, mix, renderOutput } from 'three/tsl';
 import { createLightingContext } from './context.js';
 import { createLedger } from './ledger.js';
 import { QUALITY_PRESETS, withSettings } from './quality.js';
@@ -334,6 +335,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   if (postMode === 'node') applyTone(renderer, toneName, postConfig, ledger);
   // Shared by every rig.outputNode() graph and by looks, so grade changes reach all of them.
   const nodeGrade = postMode === 'node' ? createPostGrade(postConfig) : null;
+  // 1 while the rig is enabled, 0 while setEnabled(false): every outputNode() graph mixes on it.
+  const enabledFactor = postMode === 'node' ? uniform(1).setName('directedLightingEnabled') : null;
   // The post looks read and write: the kit's post, or the node graphs' shared grade uniforms.
   // audit() takes the kit's post only, since it also reads sharpness, which node graphs lack.
   const lookPost = () => post || nodeGrade;
@@ -434,6 +437,25 @@ export function createDirectedLighting(renderer, scene, camera, {
     prepare: autoShadows ? (o) => { if (!shadowSeen.has(o)) giveShadows(o); } : null,
   });
   let warnedRegisterStatic = false;
+
+  // Before/after toggle. While disabled the ledger holds the game's values and update() runs no kit system.
+  let enabled = true;
+  // Kit-owned objects hidden by setEnabled(false), with the visibility (and light intensity) each had.
+  const hidden = new Map();
+  const hideOwned = () => {
+    for (const o of owned) {
+      hidden.set(o, { visible: o.visible, intensity: o.isLight ? o.intensity : undefined });
+      o.visible = false;
+      if (o.isLight) o.intensity = 0;
+    }
+  };
+  const showOwned = () => {
+    for (const [o, was] of hidden) {
+      o.visible = was.visible;
+      if (o.isLight) o.intensity = was.intensity;
+    }
+    hidden.clear();
+  };
 
   // Contact shadows and shadow god rays hold the sun post was built with, so a new sun needs a new
   // post. Live settings (grade, custom LUT, sharpness, fog, DoF, aberration, ray tracing) carry over.
@@ -574,12 +596,44 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (!colorNode || !colorNode.isNode) {
         throw new Error(`rig.outputNode: expected a TSL node for the scene colour, got ${String(colorNode)}. Cause: a texture or plain value was passed. Fix: pass your scene pass colour, e.g. rig.outputNode(pass(scene, camera).getTextureNode('output')).`);
       }
-      return createPostNode(colorNode, quality, {
+      const graded = createPostNode(colorNode, quality, {
         config: postConfig,
         context: ctx,
         gradeAmount: nodeGrade.gradeAmount,
         customLut: nodeGrade.customLut,
       }).node;
+      // While disabled, the game's own output: its tone mapping (exposure follows the reverted renderer
+      // value) and the renderer's output colour space, as a pipeline with outputColorTransform would do.
+      const gameToneMapping = ledger.has(renderer, 'toneMapping') ? ledger.original(renderer, 'toneMapping') : renderer.toneMapping;
+      const before = renderOutput(colorNode, gameToneMapping ?? THREE.NoToneMapping, null);
+      return mix(before, graded, enabledFactor);
+    },
+
+    /** False while setEnabled(false) shows the game's original look. */
+    get enabled() { return enabled; },
+
+    /**
+     * Before/after toggle on the same camera. false reverts every ledger write (the game's environment,
+     * fog, lights, shadow flags, tone mapping and exposure), hides every kit-owned object, zeroes kit
+     * lights, stops update() running kit systems, and makes render() call renderer.render(scene, camera)
+     * (post: 'kit'). true reapplies all of it. post: 'node': your pipeline still renders rig.outputNode()
+     * graphs, which pass the colour through with the game's tone mapping while disabled.
+     */
+    setEnabled(on) {
+      on = !!on;
+      if (on === enabled) return;
+      enabled = on;
+      if (enabledFactor) enabledFactor.value = on ? 1 : 0;
+      if (!on) {
+        ledger.revert();
+        hideOwned();
+        return;
+      }
+      ledger.reapply();
+      showOwned();
+      // Daylight writes exposure straight to its target each apply, so reapply restored a stale base value.
+      if (privateExposure) matchExposure();
+      else daylight.setAdaptation(daylight.adaptation);
     },
 
     /** Installs a `.cube` LUT on the kit's grading: its post, or every outputNode() graph (null reverts). */
@@ -638,6 +692,9 @@ export function createDirectedLighting(renderer, scene, camera, {
       const now = typeof performance !== 'undefined' ? performance.now() : lastFrameMs + dt * 1000;
       const frameMs = now - lastFrameMs;
       lastFrameMs = now;
+      // Disabled: no kit system runs, so nothing re-dims, re-flags or re-exposes what the revert restored.
+      // The shadow-scan counter pauses too and resumes where it left off.
+      if (!enabled) return;
 
       const stepDt = still || pathtraced ? 0 : Math.min(dt, 0.1);
       if (!pathtraced) {
@@ -672,7 +729,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (postMode === 'node') {
         throw new Error("rig.render: post: 'node' renders through your pipeline; call renderPipeline.render() and set pipeline.outputColorTransform = false. Cause: with post: 'node' the kit builds no pipeline of its own. Fix: set pipeline.outputNode = rig.outputNode(scenePassColour) and call pipeline.render() each frame instead of rig.render(), or pass post: 'kit' to let the kit render.");
       }
-      if (postMode === 'none') {
+      if (postMode === 'none' || !enabled) {
         renderer.render(scene, camera);
         return;
       }

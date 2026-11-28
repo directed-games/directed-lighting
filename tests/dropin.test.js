@@ -586,3 +586,117 @@ describe('post option', () => {
     for (const spy of targets) expect(spy).toHaveBeenCalled();
   });
 });
+
+describe('before/after toggle', () => {
+  it('restores the game\'s look and returns to the kit look without drift', () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight('#fff', 2), fill = new THREE.AmbientLight('#fff', 1);
+    scene.add(gameSun, fill);
+    const { rig, renderer } = makeTestRig({ scene, sun: 'drive', rendererExposure: 1 });
+    rig.update(1 / 60);
+    const kitState = [fill.intensity, gameSun.castShadow, renderer.toneMapping, scene.environment];
+    for (let i = 0; i < 3; i++) {
+      rig.setEnabled(false);
+      expect(fill.intensity).toBe(1);
+      expect(scene.environment).toBeNull();
+      expect(rig.sky.dome.visible).toBe(false);
+      rig.setEnabled(true); rig.update(1 / 60);
+    }
+    expect([fill.intensity, gameSun.castShadow, renderer.toneMapping, scene.environment]).toEqual(kitState);
+  });
+  it('runs no kit system while disabled, and re-enabling applies nothing twice', () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight('#ffffff', 2), fill = new THREE.AmbientLight('#fff', 1);
+    scene.add(gameSun, fill);
+    const { rig } = makeTestRig({ scene, sun: 'drive' });
+    rig.update(1 / 60);
+    rig.setEnabled(false);
+    const lateFill = new THREE.HemisphereLight('#fff', '#000', 1);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    scene.add(lateFill, mesh);
+    const sunColour = gameSun.color.getHex(), sunPos = gameSun.position.clone();
+    for (let i = 0; i < 130; i++) rig.update(1 / 60);
+    expect(fill.intensity).toBe(1);
+    expect(lateFill.intensity).toBe(1);
+    expect(mesh.castShadow).toBe(false);
+    expect(gameSun.color.getHex()).toBe(sunColour);
+    expect(gameSun.position.equals(sunPos)).toBe(true);
+    expect(scene.environment).toBeNull();
+    expect(scene.fogNode).toBeFalsy();
+    rig.setEnabled(true);
+    for (let i = 0; i < 130; i++) rig.update(1 / 60);
+    expect(fill.intensity).toBeCloseTo(0.35);
+    expect(lateFill.intensity).toBeCloseTo(0.35);
+    expect(mesh.castShadow).toBe(true);
+  });
+  it('puts daylight exposure back on re-enable with post: kit', () => {
+    const { rig, renderer } = makeTestRig({ hour: 18.5, rendererExposure: 0.7 });
+    rig.update(1 / 60);
+    const kitExposure = renderer.toneMappingExposure;
+    rig.setEnabled(false);
+    expect(renderer.toneMappingExposure).toBe(0.7);
+    rig.setEnabled(true);
+    expect(renderer.toneMappingExposure).toBeCloseTo(kitExposure);
+  });
+  it('rematches the game exposure on re-enable with post: none', () => {
+    const { rig, renderer } = makeTestRig({ post: 'none', rendererExposure: 1 });
+    rig.update(1 / 60);
+    const scale = rig.sky.exposureScale;
+    rig.setEnabled(false);
+    renderer.toneMappingExposure = 0.5;
+    rig.update(1 / 60);
+    rig.setEnabled(true);
+    expect(rig.sky.exposureScale).toBeCloseTo(scale * 2);
+    expect(renderer.toneMappingExposure).toBe(0.5);
+  });
+  it('is idempotent and keeps objects the game hid hidden', () => {
+    const { rig } = makeTestRig({ sun: 'add' });
+    rig.update(1 / 60);
+    const sun = rig.sky.sun, intensity = sun.intensity;
+    expect(rig.owned.has(sun)).toBe(true);
+    rig.contact.mesh.visible = false;
+    const reapply = vi.spyOn(rig.ledger, 'reapply'), revert = vi.spyOn(rig.ledger, 'revert');
+    expect(rig.enabled).toBe(true);
+    rig.setEnabled(false); rig.setEnabled(false);
+    expect(rig.enabled).toBe(false);
+    expect(revert).toHaveBeenCalledTimes(1);
+    expect(sun.intensity).toBe(0);
+    expect(sun.visible).toBe(false);
+    rig.setEnabled(true); rig.setEnabled(true);
+    expect(rig.enabled).toBe(true);
+    expect(reapply).toHaveBeenCalledTimes(1);
+    expect(sun.intensity).toBe(intensity);
+    expect(sun.visible).toBe(true);
+    expect(rig.sky.dome.visible).toBe(true);
+    expect(rig.contact.mesh.visible).toBe(false);
+  });
+  it('renders the plain scene while disabled with post: kit', () => {
+    const { rig, renderer, scene, camera } = makeTestRig();
+    renderer.render = vi.fn();
+    const kitRender = vi.spyOn(rig.post, 'render').mockImplementation(() => {});
+    rig.setEnabled(false);
+    rig.render();
+    expect(renderer.render).toHaveBeenCalledWith(scene, camera);
+    expect(kitRender).not.toHaveBeenCalled();
+    rig.setEnabled(true);
+    rig.render();
+    expect(kitRender).toHaveBeenCalledTimes(1);
+  });
+  it('passes colour through outputNode graphs while disabled with post: node', () => {
+    const { rig } = makeTestRig({ post: 'node' });
+    const node = rig.outputNode(vec4(0.5));
+    const uniforms = [], seen = new Set(), stack = [node];
+    while (stack.length) {
+      const n = stack.pop();
+      if (!n || !n.isNode || seen.has(n)) continue;
+      seen.add(n);
+      if (n.isUniformNode) uniforms.push(n);
+      stack.push(...n.getChildren());
+    }
+    const factor = uniforms.find((u) => u.name === 'directedLightingEnabled');
+    expect(factor && factor.value).toBe(1);
+    rig.setEnabled(false);
+    expect(factor.value).toBe(0);
+    expect(() => rig.render()).toThrow(/outputColorTransform = false/);
+    rig.setEnabled(true);
+    expect(factor.value).toBe(1);
+  });
+});

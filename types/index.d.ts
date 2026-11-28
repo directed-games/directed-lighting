@@ -683,8 +683,18 @@ export interface DirectedLightingRig {
   outputNode(colorNode: any): any;
   /** Installs a `.cube` LUT on the kit's grading (its post, or every outputNode graph); null reverts. Throws with post: 'none'. */
   setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
-  /** post: 'kit' renders the frame; 'none' calls renderer.render(scene, camera); 'node' throws (render your pipeline). */
+  /** post: 'kit' renders the frame; 'none' (or 'kit' while disabled) calls renderer.render(scene, camera); 'node' throws (render your pipeline). */
   render(): void;
+  /** False while setEnabled(false) shows the game's original look. */
+  readonly enabled: boolean;
+  /**
+   * Before/after toggle on the same camera; calling it with the current state does nothing.
+   * false: reverts every ledger write, hides every kit-owned object, zeroes kit lights, update() runs no kit
+   * system and render() calls renderer.render(scene, camera). true: reapplies all of it and the kit's exposure.
+   * post: 'node': your pipeline keeps rendering rig.outputNode() graphs, which pass the scene colour through
+   * with the game's tone mapping while disabled (swap your outputNode yourself to drop the kit graph entirely).
+   */
+  setEnabled(on: boolean): void;
   [key: string]: any;
 }
 export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {
