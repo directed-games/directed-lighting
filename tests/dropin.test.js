@@ -1009,3 +1009,149 @@ describe('adoptMaterials', () => {
     expect(res.detected).toEqual([{ mesh, slot: 0, material: glass, kind: 'glass' }]);
   });
 });
+
+describe('overhaul', () => {
+  const box = (name, opts = {}) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(opts));
+    m.name = name;
+    return m;
+  };
+  const skinned = (name) => {
+    const bone = new THREE.Bone(); bone.name = `${name}-hips`;
+    const geo = new THREE.BoxGeometry();
+    const n = geo.attributes.position.count;
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(n * 4), 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(n * 4).fill(0.25), 4));
+    const mesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial()); mesh.name = `${name}-body`;
+    const armature = new THREE.Group(); armature.name = name;
+    armature.add(bone, mesh);
+    mesh.bind(new THREE.Skeleton([bone]));
+    return { armature, mesh, bone };
+  };
+
+  it('classifies animated objects and listed actors as actors, the rest as level', () => {
+    const root = new THREE.Group();
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()); wall.name = 'wall';
+    const door = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()); door.name = 'door';
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()); crate.name = 'crate';
+    root.add(wall, door, crate);
+    const clip = new THREE.AnimationClip('open', 1, [new THREE.NumberKeyframeTrack('door.rotation[y]', [0, 1], [0, 1])]);
+    const { rig, scene } = makeTestRig({ overhaul: { actors: [crate] } });
+    scene.add(root); rig.prepareGLTF({ scene: root, animations: [clip] });
+    expect(rig.actors).toEqual(expect.arrayContaining([door, crate]));
+    expect(rig.overhaul.levels).toContain(wall);
+    expect(door.userData.mergedShadow).toBeFalsy();
+  });
+  it('lets explicit options override the overhaul defaults', () => {
+    const { rig } = makeTestRig({ overhaul: true, post: 'none' });
+    expect(rig.postMode).toBe('none');
+  });
+  it('fills in sun and post defaults only when they are not passed', () => {
+    expect(makeTestRig({ overhaul: true }).rig.postMode).toBe('kit');
+    expect(makeTestRig({ overhaul: true, sun: 'none' }).rig.sunSource).toBe('none');
+  });
+  it('is off by default: rig.overhaul is null and prepareGLTF takes nothing over', () => {
+    const { rig, scene } = makeTestRig();
+    const wall = box('wall'); scene.add(wall);
+    rig.prepareGLTF(wall);
+    expect(rig.overhaul).toBeNull();
+    expect(rig.levels).toEqual([]);
+  });
+  it('takes over a pre-populated scene at creation, leaving kit-owned objects alone', () => {
+    const scene = new THREE.Scene();
+    const level = new THREE.Group(); level.name = 'level';
+    const pane = box('window', { name: 'glass' });
+    level.add(box('floor'), box('pillar'), pane);
+    const lamp = new THREE.PointLight(0xffaa66, 5); lamp.name = 'lamp';
+    const spot = new THREE.SpotLight(0xffffff, 3); spot.name = 'spot';
+    level.add(lamp, spot);
+    const prop = box('statue');
+    scene.add(level, prop, new THREE.PerspectiveCamera());
+    const { rig } = makeTestRig({ scene, overhaul: true });
+    expect(rig.overhaul.levels).toEqual([level, prop]);
+    expect(rig.levels).toEqual([level, prop]);
+    expect(rig.overhaul.actors).toEqual([]);
+    expect(lamp.intensity).toBe(0);
+    expect(spot.intensity).toBe(0);
+    expect(pane.material.isMeshPhysicalNodeMaterial).toBe(true);
+    expect([...rig.owned].some((o) => rig.levels.includes(o))).toBe(false);
+  });
+  it('treats a skinned mesh as an actor: its armature, never merged', () => {
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group();
+    const hero = skinned('hero');
+    const ground = box('ground');
+    root.add(hero.armature, ground);
+    scene.add(root);
+    rig.prepareGLTF(root);
+    expect(rig.actors).toContain(hero.armature);
+    expect(rig.overhaul.actors).toEqual([hero.armature]);
+    expect(rig.overhaul.levels).toEqual([ground]);
+    expect(hero.mesh.userData.mergedShadow).toBeFalsy();
+    expect(ground.userData.mergedShadow).toBe(true);
+  });
+  it('maps an animated bone to its armature and resolves uuid track names', () => {
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group();
+    const hero = skinned('hero');
+    const lift = box('lift');
+    const wall = box('wall');
+    root.add(hero.armature, lift, wall); scene.add(root);
+    const clip = new THREE.AnimationClip('walk', 1, [
+      new THREE.QuaternionKeyframeTrack(`${hero.bone.name}.quaternion`, [0, 1], [0, 0, 0, 1, 0, 0, 0, 1]),
+      new THREE.VectorKeyframeTrack(`${lift.uuid}.position`, [0, 1], [0, 0, 0, 0, 1, 0]),
+    ]);
+    rig.prepareGLTF({ scene: root, animations: [clip] });
+    expect(rig.overhaul.actors).toEqual(expect.arrayContaining([hero.armature, lift]));
+    expect(rig.overhaul.actors).not.toContain(hero.bone);
+    expect(rig.overhaul.levels).toEqual([wall]);
+  });
+  it('is idempotent: prepareGLTF twice on the same root adopts and merges once', () => {
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group();
+    const wall = box('wall'), door = box('door');
+    const lamp = new THREE.PointLight(0xffffff, 4);
+    wall.add(lamp);
+    root.add(wall, door); scene.add(root);
+    const gltf = { scene: root, animations: [new THREE.AnimationClip('open', 1, [new THREE.NumberKeyframeTrack('door.rotation[y]', [0, 1], [0, 1])])] };
+    rig.prepareGLTF(gltf);
+    const owned = rig.owned.size, levels = rig.levels.length, skips = rig.adoptionSkips.length;
+    rig.prepareGLTF(gltf);
+    expect(rig.levels.length).toBe(levels);
+    expect(rig.owned.size).toBe(owned);
+    expect(rig.actors.filter((a) => a === door)).toHaveLength(1);
+    expect(rig.overhaul.levels).toEqual([wall]);
+    expect(rig.overhaul.actors).toEqual([door]);
+    expect(rig.adoptionSkips.length).toBe(skips);
+    expect(lamp.intensity).toBe(0);
+    rig.setEnabled(false);
+    expect(lamp.intensity).toBe(4);
+  });
+  it('keeps a level child that holds an actor a level, merging only its static meshes', () => {
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group();
+    const house = new THREE.Group(); house.name = 'house';
+    const walls = box('walls'), shutter = box('shutter');
+    house.add(walls, shutter); root.add(house); scene.add(root);
+    rig.prepareGLTF({ scene: root, animations: [new THREE.AnimationClip('flap', 1, [new THREE.NumberKeyframeTrack('shutter.rotation[x]', [0, 1], [0, 1])])] });
+    expect(rig.overhaul.levels).toEqual([house]);
+    expect(rig.overhaul.actors).toEqual([shutter]);
+    expect(walls.userData.mergedShadow).toBe(true);
+    expect(shutter.userData.mergedShadow).toBeFalsy();
+  });
+  it('warns with a fix when a listed actor is not under the root', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group(); root.add(box('wall')); scene.add(root);
+    const stray = box('stray');
+    rig.prepareGLTF(root, { actors: [stray] });
+    const msg = warn.mock.calls.map((c) => c[0]).find((m) => /stray/.test(m));
+    expect(msg).toMatch(/Cause:.*Fix:/s);
+    expect(rig.actors).not.toContain(stray);
+    warn.mockRestore();
+  });
+  it('rejects a malformed overhaul option with a fix', () => {
+    expect(() => makeTestRig({ overhaul: 'yes' })).toThrow(/overhaul.*Fix:/s);
+    expect(() => makeTestRig({ overhaul: { actors: [{}] } })).toThrow(/actors.*Fix:/s);
+  });
+});

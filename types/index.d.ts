@@ -769,7 +769,22 @@ export interface DirectedLightingRig {
    * so it may run before the model is added. A mixed glass and opaque mesh keeps casting shadows.
    */
   adoptMaterials(gltfOrRoot: any, options?: AdoptMaterialsOptions): { upgraded: MaterialUpgrade[]; skipped: MaterialAdoptionSkip[] };
+  /**
+   * Shadow flags, trace stand-ins and material detection for a loaded model (swaps nothing by itself). With
+   * `overhaul`, also takes the root over as overhaul does at creation, reading `gltf.animations` when given a
+   * glTF result; `actors` and `animations` add to it for this call (an `actors` entry must be under the root).
+   * Calling it twice on the same root adopts and merges nothing new. Add the model to the scene first.
+   */
+  prepareGLTF(gltfOrRoot: any, options?: { actors?: THREE.Object3D[]; animations?: THREE.AnimationClip[]; [key: string]: any }): ReturnType<typeof prepareGLTF>;
+  /** The levels and actors overhaul has added so far, across creation and every rig.prepareGLTF; null without `overhaul`. */
+  readonly overhaul: { levels: THREE.Object3D[]; actors: THREE.Object3D[] } | null;
   [key: string]: any;
+}
+export interface OverhaulOptions {
+  /** Objects that move but are neither skinned nor animated by a clip; each becomes an actor once it is in the scene. */
+  actors?: THREE.Object3D[];
+  /** Clips (beyond each glTF's own) whose tracks name objects that move. */
+  animations?: THREE.AnimationClip[];
 }
 export interface LightAdoptionSkip {
   light: THREE.Light;
@@ -803,6 +818,15 @@ export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: TH
    * of the 16 samplers per shader stage, capped at `spot`).
    */
   pools?: { point?: number; spot?: number; spotShadows?: number };
+  /**
+   * Makes the kit the scene's lighting in one call, the same as the take-over steps by hand. Defaults sun: 'drive'
+   * and post: 'kit' (options you pass win). At creation, and on every later rig.prepareGLTF root, it runs
+   * adoptMaterials, adoptLights on every PointLight and SpotLight, addLevel on each top-level child holding opaque
+   * meshes, then addActor on skinned meshes (their armature: the lowest ancestor holding mesh and bones, else the
+   * mesh), objects animation tracks name (a bone counts as its skinned mesh's armature) and listed `actors`.
+   * A level child holding an actor stays a level without the actor's meshes. Kit-owned objects are skipped.
+   */
+  overhaul?: boolean | OverhaulOptions;
   [key: string]: any;
 }): DirectedLightingRig;
 

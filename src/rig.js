@@ -36,6 +36,52 @@ function isLit(light) {
   return true;
 }
 
+// What `overhaul` fills in for options the caller did not pass.
+const OVERHAUL_DEFAULTS = { sun: 'drive', post: 'kit' };
+
+const label = (o) => `${(o && o.type) || typeof o} "${(o && (o.name || o.uuid)) || String(o)}"`;
+
+/** True when `object` is `ancestor` or sits under it. */
+function isUnder(object, ancestor) {
+  for (let o = object; o; o = o.parent) if (o === ancestor) return true;
+  return false;
+}
+
+/** True when a mesh has at least one material slot that is not transparent. */
+function isOpaque(mesh) {
+  const slots = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  return slots.some((m) => m && !m.transparent);
+}
+
+/**
+ * The actor a skinned mesh moves as: the lowest ancestor below `root` that holds both the mesh and its
+ * skeleton's bones (the glTF armature node), else the mesh itself (bones elsewhere, or both directly under root).
+ */
+function skinnedActor(mesh, root) {
+  const bone = mesh.skeleton && mesh.skeleton.bones.find(Boolean);
+  if (bone && mesh !== root) {
+    for (let a = mesh.parent; a && a !== root; a = a.parent) if (isUnder(bone, a)) return a;
+  }
+  return mesh;
+}
+
+/** Validates the `overhaul` option and returns `{ actors, animations }`, or null when it is off. */
+function readOverhaul(option) {
+  if (option === undefined || option === false || option === null) return null;
+  const fix = 'Fix: pass overhaul: true, or overhaul: { actors: [object, ...], animations: gltf.animations }.';
+  if (option !== true && (typeof option !== 'object' || Array.isArray(option))) {
+    throw new Error(`createDirectedLighting: overhaul must be true, false or { actors, animations }, got ${String(option)}. Cause: overhaul takes the whole scene over in one call and needs no other value. ${fix}`);
+  }
+  const { actors = [], animations = [] } = option === true ? {} : option;
+  if (!Array.isArray(actors) || actors.some((a) => !a || !a.isObject3D)) {
+    throw new Error(`createDirectedLighting: overhaul.actors must be an array of Object3Ds, got ${String(actors)}. Cause: an entry is missing, not loaded yet, or not a three.js object. ${fix}`);
+  }
+  if (!Array.isArray(animations) || animations.some((c) => !c || !Array.isArray(c.tracks))) {
+    throw new Error(`createDirectedLighting: overhaul.animations must be an array of AnimationClips, got ${String(animations)}. Cause: an entry is not a clip (pass gltf.animations, not the gltf). ${fix}`);
+  }
+  return { actors: [...actors], animations: [...animations] };
+}
+
 /** Of the lit lights, the brightest shadow-casting one, else the brightest overall, else null. */
 function pickSun(all) {
   const lights = all.filter(isLit);
@@ -178,11 +224,18 @@ export function createDirectedLighting(renderer, scene, camera, {
   environment = 'sky',
   worldScale = 1,
   autoShadows = true,
-  sun: sunMode = 'drive',
+  sun: sunOption,
   fillScale = 0.35,
-  post: postMode = 'kit',
+  post: postOption,
   pools: poolOptions = {},
+  overhaul: overhaulOption = false,
 } = {}) {
+  const overhaulConfig = readOverhaul(overhaulOption);
+  // Explicit options win; overhaul only fills in what the caller left out. Its defaults match the plain
+  // ones today; they are kept apart so overhaul stays "the kit owns sun and frame" if the plain ones change.
+  const defaults = overhaulConfig ? OVERHAUL_DEFAULTS : { sun: 'drive', post: 'kit' };
+  const sunMode = sunOption !== undefined ? sunOption : defaults.sun;
+  const postMode = postOption !== undefined ? postOption : defaults.post;
   if (!POST_MODES.includes(postMode)) {
     throw new Error(`createDirectedLighting: post must be 'kit', 'node' or 'none', got ${String(postMode)}. Pass post: 'kit' to let the kit render the frame, 'node' to get rig.outputNode(colour) for your own RenderPipeline, or 'none' for lighting only with your own renderer.render().`);
   }
@@ -476,6 +529,97 @@ export function createDirectedLighting(renderer, scene, camera, {
     console.warn(`directed-lighting: now driving the game's DirectionalLight "${next.name || next.uuid}" as the sun and removed the kit's own sun (sun: 'drive'). Cause: the light was added after createDirectedLighting, so the kit lit the scene with its own sun until now and materials recompile once. Fix: add your sun before creating the rig, or pass sun: 'add' to keep both or sun: 'none' to keep only yours.`);
   };
 
+  // overhaul: the take-over steps (adoptMaterials, adoptLights, addLevel, addActor) applied to a root, the
+  // same calls a game would make by hand. `overhaulDone` accumulates what overhaul added across calls.
+  const overhaulDone = overhaulConfig ? { levels: [], actors: [] } : null;
+  // overhaul.actors entries not found yet: each becomes an actor once it is in the scene or a prepared root.
+  const pendingActors = overhaulConfig ? [...overhaulConfig.actors] : [];
+  const warnedPending = new WeakSet();
+
+  const levelRoots = () => levels.levels.flatMap((l) => (Array.isArray(l) ? l : [l]));
+
+  function takeOver(root, { animations = [], actors = [], fromPrepare = false } = {}) {
+    // 1. Materials first, so levels merge from the final material state.
+    rig.adoptMaterials(root);
+
+    // 2. Every point and spot light (a skipped one is not retried, so a repeat call warns nothing new).
+    const tried = new Set(adoptionSkips.map((s) => s.light));
+    const lights = [];
+    root.traverse((o) => { if ((o.isPointLight || o.isSpotLight) && !owned.has(o) && !tried.has(o)) lights.push(o); });
+    if (lights.length) rig.adoptLights(lights);
+
+    // 3. Actors: skinned meshes (as their armature), objects animation tracks name, and listed ones.
+    const found = new Set();
+    const boneActor = new Map();
+    root.traverse((o) => {
+      if (!o.isSkinnedMesh || owned.has(o)) return;
+      const actor = skinnedActor(o, root);
+      found.add(actor);
+      if (o.skeleton) for (const b of o.skeleton.bones) if (b) boneActor.set(b, actor);
+    });
+    for (const clip of animations) {
+      for (const track of clip.tracks) {
+        let parsed;
+        try { parsed = THREE.PropertyBinding.parseTrackName(track.name); } catch { continue; }
+        // Resolves names and uuids the way AnimationMixer does; a clip for another model resolves to nothing.
+        const node = THREE.PropertyBinding.findNode(root, parsed.nodeName);
+        if (!node || owned.has(node)) continue;
+        // A bone moves its skinned mesh's actor; a loose bone chain moves as its first non-bone ancestor.
+        let actor = boneActor.get(node) || node;
+        while (actor.isBone && actor.parent && actor.parent !== root && !boneActor.has(actor)) actor = actor.parent;
+        found.add(boneActor.get(actor) || actor);
+      }
+    }
+    for (let i = pendingActors.length - 1; i >= 0; i--) {
+      const a = pendingActors[i];
+      if (isUnder(a, root) || isUnder(a, scene)) { found.add(a); pendingActors.splice(i, 1); continue; }
+      if (fromPrepare && !warnedPending.has(a)) {
+        warnedPending.add(a);
+        console.warn(`directed-lighting: overhaul.actors entry ${label(a)} is not in the scene or under the model rig.prepareGLTF was given, so it is not an actor yet. Cause: it belongs to a model not loaded or added yet, or it was never added to the scene. Fix: scene.add the model that holds it and pass that model to rig.prepareGLTF (it becomes an actor then), or call rig.addActor(object) once it is in the scene.`);
+      }
+    }
+    for (const a of actors) {
+      if (isUnder(a, root)) { found.add(a); continue; }
+      console.warn(`directed-lighting: rig.prepareGLTF actors entry ${label(a)} is not under the root it was given, so it was not made an actor. Cause: it belongs to another model, or the wrong object was listed. Fix: pass it with the prepareGLTF call of the model that holds it, or call rig.addActor(object) for objects outside any prepared model.`);
+    }
+    // An object inside another actor already moves with it.
+    const inActor = (o, set) => { for (let p = o.parent; p; p = p.parent) if (set.has(p)) return true; return false; };
+    const known = new Set([...levels.actors, ...found]);
+    const newActors = [...found].filter((a) => !inActor(a, known));
+    for (const a of newActors) known.add(a);
+    const moving = (o) => known.has(o) || inActor(o, known);
+
+    // 4. Levels: each remaining top-level child holding opaque meshes. A child with an actor inside stays a level
+    // (addLevel merges it without the actor); one already merged, or under a merged level, is left as it is.
+    const roots = levelRoots();
+    const newLevels = [];
+    for (const child of root.children) {
+      if (owned.has(child) || moving(child) || levels.levels.includes(child)) continue;
+      if (roots.some((r) => isUnder(child, r))) continue;
+      let opaque = false;
+      child.traverse((o) => {
+        if (!opaque && o.isMesh && !owned.has(o) && !o.userData.shadowProxy && !moving(o) && isOpaque(o)) opaque = true;
+      });
+      if (!opaque) continue;
+      const inner = roots.find((r) => isUnder(r, child));
+      if (inner) {
+        console.warn(`directed-lighting: overhaul left ${label(child)} out of the levels. Cause: it holds ${label(inner)}, which is already a level, and merging both would cast its shadows twice. Fix: call rig.removeLevel on the inner root before overhaul reaches this model, or rig.addLevel the rest of its meshes yourself.`);
+        continue;
+      }
+      newLevels.push(child);
+    }
+    for (const level of newLevels) {
+      rig.addLevel(level);
+      if (!overhaulDone.levels.includes(level)) overhaulDone.levels.push(level);
+    }
+
+    // 5. Actors last; addActor rebuilds any level that merged one of their meshes.
+    for (const a of newActors) {
+      rig.addActor(a);
+      if (!overhaulDone.actors.includes(a)) overhaulDone.actors.push(a);
+    }
+  }
+
   const rig = {
     ctx,
     renderer,
@@ -579,9 +723,32 @@ export function createDirectedLighting(renderer, scene, camera, {
     /**
      * Detects glass, water and foliage material slots and lists them (`detected`), wires trace stand-ins and
      * shadow flags, and extracts emissive meshes. It swaps no materials: hand them over with adoptMaterials.
+     * With overhaul it then takes the root over (see takeOver), reading gltf.animations plus `opts.animations`
+     * and `opts.actors` (entries must be under the root). Repeat calls on a root add nothing new.
      */
     prepareGLTF(gltfOrRoot, opts = {}) {
-      return prepareGLTF(gltfOrRoot, rig, opts);
+      const { actors = [], animations = [], ...rest } = opts;
+      const result = prepareGLTF(gltfOrRoot, rig, rest);
+      if (!overhaulDone) {
+        if (actors.length || animations.length) {
+          console.warn('directed-lighting: rig.prepareGLTF ignored its actors and animations options. Cause: they only steer overhaul, and this rig was created without it. Fix: pass overhaul: true to createDirectedLighting, or call rig.addActor(object) for each moving object yourself.');
+        }
+        return result;
+      }
+      const { root } = result;
+      let top = root;
+      while (top.parent) top = top.parent;
+      if (top !== scene) {
+        console.warn(`directed-lighting: overhaul took over ${label(root)} before it was in the rig's scene. Cause: rig.prepareGLTF ran before scene.add, so level shadows are merged at the model's current world position and its adopted lights stay dark until it is added. Fix: scene.add(gltf.scene) first, then call rig.prepareGLTF(gltf).`);
+      }
+      const clips = [...(gltfOrRoot && gltfOrRoot.scene && Array.isArray(gltfOrRoot.animations) ? gltfOrRoot.animations : []), ...overhaulConfig.animations, ...animations];
+      takeOver(root, { animations: clips, actors, fromPrepare: true });
+      return result;
+    },
+
+    /** What overhaul has made levels and actors so far, across calls; null without overhaul. */
+    get overhaul() {
+      return overhaulDone && { levels: [...overhaulDone.levels], actors: [...overhaulDone.actors] };
     },
 
     /**
@@ -795,6 +962,9 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (mirror && mirror.dispose) mirror.dispose();
     },
   };
+
+  // overhaul at creation: whatever the scene holds now (kit-owned objects excluded).
+  if (overhaulConfig) takeOver(scene, { animations: overhaulConfig.animations });
 
   return rig;
 }
