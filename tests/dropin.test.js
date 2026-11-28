@@ -1313,6 +1313,19 @@ describe('rig.check', () => {
     expect(i.status).toBe('fail');
     expect(i.fix).toMatch(/crateMat/); expect(i.fix).toMatch(/lightsNode/);
   });
+  it('names a shared failing material once and skips a lightsNode without getLights', () => {
+    const { rig, scene } = makeTestRig();
+    const a = new THREE.PointLight(), b = new THREE.PointLight(); scene.add(a, b);
+    const shared = new THREE.MeshStandardNodeMaterial({ name: 'sharedMat' });
+    shared.lightsNode = lights([a]);
+    const odd = new THREE.MeshStandardNodeMaterial({ name: 'oddMat' });
+    odd.lightsNode = { isNode: true };
+    scene.add(mesh('one', shared), mesh('two', shared), mesh('three', odd));
+    const i = item(rig, 'foreign-lights-node');
+    expect(i.status).toBe('fail');
+    expect(i.message.match(/sharedMat/g)).toHaveLength(1);
+    expect(i.message).not.toMatch(/oddMat/);
+  });
 
   it('passes actor-merged when no actor is merged', () => {
     const { rig, scene } = makeTestRig();
@@ -1370,6 +1383,8 @@ describe('rig.check', () => {
     const i = item(makeTestRig({ scene, sun: 'add' }).rig, 'fill-doubled');
     expect(i.status).toBe('warn');
     expect(i.fix).toMatch(/fillScale/);
+    expect(i.fix).toMatch(/sun: 'drive'/);
+    expect(i.fix).not.toMatch(/\*=/);
   });
 
   it('passes render-loop when rig.render() is called', () => {
@@ -1403,6 +1418,15 @@ describe('rig.check', () => {
     const i = item(rig, 'world-scale');
     expect(i.status).toBe('warn');
     expect(i.fix).toMatch(/worldScale: 100/);
+    expect(i.fix).toMatch(/2 units tall/);
+  });
+  it('does not repeat worldScale: 100 when worldScale is already 100', () => {
+    const { rig, scene } = makeTestRig({ worldScale: 100 });
+    scene.add(mesh('planet', undefined, new THREE.BoxGeometry(500000, 10, 10)));
+    const i = item(rig, 'world-scale');
+    expect(i.status).toBe('warn');
+    expect(i.fix).not.toMatch(/worldScale: 100/);
+    expect(i.fix).toMatch(/already 100/);
   });
 
   it('passes pools when every adopted light fits', () => {
@@ -1418,6 +1442,25 @@ describe('rig.check', () => {
     const i = item(rig, 'pools');
     expect(i.status).toBe('warn');
     expect(i.fix).toMatch(/pools: \{ point: 2 \}/);
+    warn.mockRestore();
+  });
+  it('clears pools once the skipped light is adopted after a release', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const a = new THREE.PointLight(), b = new THREE.PointLight(); scene.add(a, b);
+    rig.adoptLights([a, b]);
+    expect(item(rig, 'pools').status).toBe('warn');
+    rig.releaseLights([a]); rig.adoptLights([b]);
+    expect(item(rig, 'pools').status).toBe('pass');
+    warn.mockRestore();
+  });
+  it('clears pools once the skipped light leaves the scene', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const a = new THREE.PointLight(), b = new THREE.PointLight(); scene.add(a, b);
+    rig.adoptLights([a, b]);
+    scene.remove(b);
+    expect(item(rig, 'pools').status).toBe('pass');
     warn.mockRestore();
   });
 

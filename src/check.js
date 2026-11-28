@@ -47,12 +47,16 @@ function checkForeignLightsNode(rig) {
     // Adopted lights read 0 and are drawn by the kit's pools, so a lightsNode may leave them out.
     if (o.isLight && !owned.has(o) && shown(o) && !rig.isAdopted(o)) gameLights.push(o);
   });
-  const bad = new Map();
+  const bad = new Map(), seen = new Set();
   scene.traverse((o) => {
     if (!o.isMesh || owned.has(o)) return;
     for (const m of materialsOf(o)) {
-      if (!m.lightsNode || bad.has(m) || (m.userData.directedLighting && m.userData.directedLighting.kitMaterial)) continue;
-      const has = new Set(typeof m.lightsNode.getLights === 'function' ? m.lightsNode.getLights() : []);
+      if (seen.has(m)) continue;
+      seen.add(m);
+      // No lightsNode, a lightsNode this check cannot read, or a kit material: nothing to judge.
+      if (!m.lightsNode || typeof m.lightsNode.getLights !== 'function') continue;
+      if (m.userData.directedLighting && m.userData.directedLighting.kitMaterial) continue;
+      const has = new Set(m.lightsNode.getLights());
       const missing = gameLights.filter((l) => !has.has(l));
       if (missing.length) bad.set(m, missing);
     }
@@ -111,7 +115,7 @@ function checkFillDoubled(rig) {
   if (!full.length) return pass('fill-doubled', 'No game fill light is at full intensity beside the kit\'s environment.');
   return flag('fill-doubled', 'warn',
     `Fill light(s) ${list(full.map(nameOf))} stay at full intensity with sun: 'add', on top of the kit's sky environment, so shadows look flat.`,
-    `Multiply the intensity of ${list(full.map(nameOf))} by the kit's fillScale (${rig.fillScale}), e.g. light.intensity *= ${rig.fillScale}, or pass sun: 'drive' so the kit dims them by fillScale.`);
+    `Pass sun: 'drive' so the kit dims fill lights to fillScale (${rig.fillScale}) and restores them on setEnabled(false); or keep sun: 'add' and leave this warning — do not scale the light by hand.`);
 }
 
 function checkRenderLoop(rig) {
@@ -138,15 +142,30 @@ function checkWorldScale(rig) {
   const extent = Math.max(size.x, size.y, size.z);
   const limit = 2000 * rig.worldScale;
   if (extent <= limit) return pass('world-scale', `The game scene spans ${round(extent)} units, which fits worldScale ${rig.worldScale}.`);
+  const ws = rig.worldScale;
+  // Already scaled up: never tell the agent to pass worldScale: 100 again; give it the same height test.
+  const fix = ws >= 100
+    ? `worldScale is already ${ws}. Measure a character or door: about ${round(2 * ws)} units tall means worldScale ${ws} is right and this warning can be left; otherwise pass worldScale equal to that height / 2 (scene units per metre).`
+    : 'Measure a character or door: about 2 units tall means metres (leave worldScale at 1 and leave this warning); about 200 units means centimetres (pass worldScale: 100 to createDirectedLighting).';
   return flag('world-scale', 'warn',
-    `The game scene spans ${round(extent)} units, over ${round(limit)} (2000 * worldScale ${rig.worldScale}), so it may be modelled in centimetres and the fog, shadows and sky would be 100 times too small.`,
-    'If the scene is in centimetres, pass worldScale: 100 to createDirectedLighting (scene units per metre); otherwise ignore this.');
+    `The game scene spans ${round(extent)} units, over ${round(limit)} (2000 * worldScale ${ws}), so it may be modelled in smaller units and the fog, shadows and sky would be too small.`,
+    fix);
+}
+
+// True when `o` is still attached under `scene`.
+function inScene(o, scene) {
+  for (let p = o; p; p = p.parent) if (p === scene) return true;
+  return false;
 }
 
 function checkPools(rig) {
   const skipped = new Map();
-  for (const { light, reason } of rig.adoptionSkips) if (reason === 'pool full') skipped.set(light, light.isSpotLight ? 'spot' : 'point');
-  if (!skipped.size) return pass('pools', 'adoptLights has skipped no light for a full pool.');
+  // Only lights still waiting: a skipped light adopted later, or removed from the scene, no longer counts.
+  for (const { light, reason } of rig.adoptionSkips) {
+    if (reason !== 'pool full' || rig.isAdopted(light) || !inScene(light, rig.scene)) continue;
+    skipped.set(light, light.isSpotLight ? 'spot' : 'point');
+  }
+  if (!skipped.size) return pass('pools', 'No light is waiting for a slot in a full pool.');
   const count = { point: 0, spot: 0 };
   for (const kind of skipped.values()) count[kind]++;
   const need = [];
