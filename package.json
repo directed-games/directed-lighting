@@ -1,0 +1,84 @@
+{
+  "name": "directed-lighting",
+  "version": "0.3.0",
+  "description": "Complete standalone WebGPU lighting, GI, hybrid BVH ray tracing, GPU lightmapping, volumetrics, photometric IES/Projector lights, look presets, post-processing, and TSL shader pack (Three.js r187).",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
+  "bin": {
+    "directed-lighting": "./bin/directed-lighting.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./shaders": "./src/shaders/index.js",
+    "./rig": "./src/rig.js",
+    "./presets": "./src/presets.js",
+    "./photometric": "./src/photometric.js",
+    "./autoscaler": "./src/autoscaler.js",
+    "./raytracing": "./src/raytracing.js",
+    "./lightmapper": "./src/lightmapper.js",
+    "./diagnostics": "./src/diagnostics.js",
+    "./renderer": "./src/renderer.js",
+    "./sky": "./src/sky.js",
+    "./starfield": "./src/starfield.js",
+    "./daylight": "./src/daylight.js",
+    "./weather": "./src/weather.js",
+    "./storm": "./src/storm.js",
+    "./tour": "./src/tour.js",
+    "./post": "./src/post.js",
+    "./reflect": "./src/reflect.js",
+    "./lamps": "./src/lamps.js",
+    "./areaLights": "./src/areaLights.js",
+    "./probes": "./src/probes.js",
+    "./warmup": "./src/warmup.js",
+    "./environment": "./src/environment.js",
+    "./volumetrics": "./src/volumetrics.js",
+    "./grading": "./src/grading.js",
+    "./shadows": "./src/shadows.js",
+    "./quality": "./src/quality.js",
+    "./upscale": "./src/upscale.js",
+    "./wind": "./src/wind.js",
+    "./still": "./src/still.js",
+    "./probeTint": "./src/probeTint.js",
+    "./audit": "./src/audit.js",
+    "./controls": "./src/controls.js",
+    "./pathtraced": "./src/pathtraced.js",
+    "./schemas/look.schema.json": "./schemas/look.schema.json"
+  },
+  "files": [
+    "src",
+    "bin",
+    "schemas",
+    "types",
+    "README.md"
+  ],
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 8785",
+    "build:demo": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 8785",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "three": "0.187.x",
+    "three-gpu-pathtracer": "^0.0.28",
+    "three-mesh-bvh": "0.9.x"
+  },
+  "peerDependenciesMeta": {
+    "three-gpu-pathtracer": {
+      "optional": true
+    },
+    "three-mesh-bvh": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "three": "0.187.0",
+    "three-gpu-pathtracer": "0.0.28",
+    "three-mesh-bvh": "0.9.18",
+    "vite": "8.3.7",
+    "vitest": "5.1.0"
+  }
+}

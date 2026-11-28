@@ -1,0 +1,625 @@
+import type * as THREE from 'three/webgpu';
+
+export interface UniformNode<T = any> {
+  value: T;
+  isNode?: boolean;
+}
+
+export interface LiveGradeUniforms {
+  temperature: UniformNode<number>;
+  tint: UniformNode<number>;
+  contrast: UniformNode<number>;
+  saturation: UniformNode<number>;
+  vibrance: UniformNode<number>;
+  lift: UniformNode<number>;
+  gamma: UniformNode<number>;
+  gain: UniformNode<number>;
+  shadowsTint: UniformNode<THREE.Color>;
+  highlightsTint: UniformNode<THREE.Color>;
+  reset(): void;
+}
+
+export interface LightingContext {
+  bakedLight: { light: UniformNode<THREE.Color>; lamps: UniformNode<number> };
+  surface: {
+    parallax: UniformNode<number>;
+    wind: UniformNode<number>;
+    detail: UniformNode<number>;
+    sunVisible: UniformNode<number>;
+    wet: UniformNode<number>;
+    rain: UniformNode<number>;
+    neon: UniformNode<number>;
+  };
+  hourly: { grades: UniformNode<THREE.Vector3>; bloom: UniformNode<number>; bloomGain: UniformNode<number> };
+  mip: { scale: UniformNode<number>; bias: UniformNode<number> };
+  wind: { toward: UniformNode<THREE.Vector2>; strength: UniformNode<number> };
+  sun: { dir: UniformNode<THREE.Vector3>; strength: UniformNode<number>; colour: UniformNode<THREE.Color>; set: boolean };
+  fade: { eye: UniformNode<THREE.Vector3>; frame: UniformNode<number> };
+  probeTint: UniformNode<THREE.Color>;
+  liveGrade: LiveGradeUniforms;
+}
+
+export const DEFAULT_WIND_DIRECTION: [number, number];
+export const defaultContext: LightingContext;
+export function createLightingContext(options?: { bloomStrength?: number; windToward?: [number, number] }): LightingContext;
+
+export class UnsupportedRendererError extends Error {}
+export const DEFAULT_LIMITS: Record<string, number>;
+export function queryAdapterLimits(desired?: Record<string, number>, powerPreference?: string): Promise<Record<string, number>>;
+export function hasCompute(renderer: THREE.WebGPURenderer): boolean;
+export function createRenderer(options?: {
+  canvas?: HTMLCanvasElement;
+  antialias?: boolean;
+  powerPreference?: string;
+  allowWebGL?: boolean;
+  backend?: 'auto' | 'webgl';
+  timestamps?: boolean;
+  limits?: Record<string, number>;
+  toneMapping?: THREE.ToneMapping;
+  toneMappingExposure?: number;
+  shadowMapType?: THREE.ShadowMapType;
+  unsupportedMessage?: string;
+}): Promise<{ renderer: THREE.WebGPURenderer; backend: 'webgpu' | 'webgl2'; compute: boolean; limits: Record<string, number> | null }>;
+
+export interface QualityPreset {
+  pixelRatio: number;
+  renderScale: number;
+  textures: '1k' | '2k';
+  anisotropy: number;
+  parallax: number;
+  tilingBreak: boolean;
+  wind: boolean;
+  detail: boolean;
+  ao: false | { scale: number; samples: number; radius: number; amount: number; temporal?: boolean };
+  ssgi: false | { scale?: number; slices?: number; steps?: number; intensity?: number; aoIntensity?: number; radius?: number };
+  ssr: false | { scale?: number; quality?: number; maxDistance?: number; thickness?: number };
+  godrays: false | { mode?: 'screen' | 'shadow'; strength?: number; steps?: number; density?: number };
+  bloom: boolean;
+  lensflare: false | { threshold?: number; ghostSamples?: number; ghostSpacing?: number; ghostAttenuationFactor?: number; downSampleRatio?: number };
+  dof: false | { focusDistance?: number; focalLength?: number; bokehScale?: number };
+  chromaticAberration: false | { strength?: number; scale?: number };
+  aa: 'none' | 'fxaa' | 'smaa' | 'traa';
+  msaa: boolean;
+  reflect: false | { scale: number };
+  skySpecular: boolean;
+  shadowMap: number;
+  shadowReach: number;
+  cascades?: number;
+  shadowSplit?: number;
+  shadowFar?: number;
+  contact: false | { scale: number; quality: number };
+  fog: boolean;
+  dust: number;
+  clouds: boolean;
+  probes: [number, number, number];
+  lampLights: Record<string, number>;
+  grain: boolean;
+  motionBlur: boolean;
+}
+
+export const QUALITY_PRESETS: Record<'low' | 'medium' | 'high' | 'ultra', QualityPreset>;
+export const SETTINGS: Array<{ key: string; group: string; label: string; options: Array<[string, Partial<QualityPreset>]> }>;
+export function optionId(label: string): string;
+export function withSettings(preset: QualityPreset, query?: URLSearchParams | null, settings?: typeof SETTINGS): { quality: QualityPreset; changed: string[] };
+export function currentOption(setting: (typeof SETTINGS)[number], quality: Partial<QualityPreset>): string | null;
+
+export const UPSCALE: { sharpness: number };
+export const mip: LightingContext['mip'];
+export function upscaleSettings(quality?: Partial<QualityPreset>, query?: URLSearchParams | null): { scale: number; sharpness: number; fsr: boolean; mipBias: number };
+export function applyMipBias(renderer: THREE.WebGPURenderer, scale: number, options?: { context?: LightingContext }): void;
+
+export const WIND: { toward: [number, number]; gustEvery: number; gustSpeed: number; calm: number; ripple: number };
+export const windUniforms: LightingContext['wind'];
+export function setWind(options?: { toward?: [number, number] | null; strength?: number | null; context?: LightingContext }): void;
+export function windDirection(context?: LightingContext): any;
+export function gustAt(xz: any, config?: typeof WIND, context?: LightingContext): any;
+export function windPush(xz: any, amount: number, config?: typeof WIND, context?: LightingContext): any;
+export function setInstanceWind(geometry: THREE.BufferGeometry, places: Array<{ at: [number, number, number]; rot?: number }>): THREE.BufferGeometry;
+export function instanceXZ(): any;
+export function toInstance(world: any): any;
+
+export const STILL: { at: number; weather: string; fade: number };
+export function createStill(queryOrEnabled: boolean | URLSearchParams | null, options?: { at?: number }): boolean;
+
+export const probeTint: UniformNode<THREE.Color>;
+export function installProbeTintPatch(tintUniform?: UniformNode<THREE.Color>): boolean;
+export function setProbeTint(rgb: [number, number, number], level: number, options?: { context?: LightingContext }): void;
+
+export function createProbeGrid(options?: { size?: [number, number, number]; resolution?: [number, number, number]; center?: [number, number, number]; priority?: number; context?: LightingContext }): any;
+export function createProbeManager(options: { grids: any[]; renderer: THREE.WebGPURenderer; scene: THREE.Scene; sky?: any; getHidden?: () => THREE.Object3D[]; config?: any; context?: LightingContext }): {
+  grids: any[];
+  step(count?: number): boolean;
+  reset(): void;
+  readonly done: boolean;
+  readonly failed: boolean;
+  readonly progress: number;
+};
+export function createReflectionProbe(options?: { position?: [number, number, number]; boxMin?: [number, number, number]; boxMax?: [number, number, number]; size?: number; near?: number; far?: number }): {
+  cubeCamera: THREE.CubeCamera;
+  renderTarget: THREE.CubeRenderTarget;
+  texture: THREE.CubeTexture;
+  boxMin: THREE.Vector3;
+  boxMax: THREE.Vector3;
+  capture(renderer: THREE.WebGPURenderer, scene: THREE.Scene, options?: { hidden?: THREE.Object3D[] }): THREE.CubeTexture;
+  boxProjectedDirection: any;
+  sampleReflection(roughnessNode?: any): any;
+  dispose(): void;
+};
+
+export function createWarmup(scene: THREE.Scene, options?: { frames?: number }): {
+  readonly frames: number;
+  readonly count: number;
+  readonly done: boolean;
+  readonly tracked: number;
+  step(): boolean;
+  finish(): void;
+};
+
+export function loadEnvironment(renderer: THREE.WebGPURenderer, url: string, options?: { format?: string | null }): Promise<{ texture: THREE.Texture; source: THREE.Texture; dispose(): void }>;
+export interface LightingZone {
+  id: string;
+  box?: [number, number, number, number, number, number];
+  sphere?: [number, number, number, number];
+  fade?: number;
+  priority?: number;
+  exposure?: number;
+  fogDensityScale?: number;
+  ambientScale?: number;
+  envIntensity?: number;
+  grade?: string | null;
+}
+export function createLightingVolumes(options?: { zones?: LightingZone[]; defaults?: Partial<LightingZone> }): {
+  zones: LightingZone[];
+  add(zone: LightingZone): void;
+  remove(id: string): void;
+  sample(position: { x: number; y: number; z: number }): {
+    exposure: number;
+    fogDensityScale: number;
+    ambientScale: number;
+    envIntensity: number;
+    grade: string | null;
+    active: Array<{ id: string; weight: number }>;
+  };
+};
+
+export function initAreaLights(): boolean;
+export function createAreaLight(scene: THREE.Scene, options?: {
+  colour?: THREE.ColorRepresentation;
+  intensity?: number;
+  width?: number;
+  height?: number;
+  position?: [number, number, number];
+  lookAt?: [number, number, number];
+  panel?: boolean;
+  panelGlow?: number;
+}): { light: THREE.RectAreaLight; panel: THREE.Mesh | null; setIntensity(v: number): void; setColour(c: THREE.ColorRepresentation): void; dispose(): void };
+export function makeSpotCookieTexture(options?: { kind?: 'grate' | 'slats' | 'window' | 'soft'; size?: number }): THREE.DataTexture;
+export function createSpotLightPool(scene: THREE.Scene, options?: { count?: number; shadowCount?: number; shadowMapSize?: number; shadowBias?: number; shadowNormalBias?: number }): THREE.SpotLight[];
+export function createSpotLightController(options: { pool: THREE.SpotLight[]; sources: any[]; fade?: number; context?: LightingContext }): { update(camera: THREE.Camera, dt?: number, shareOverride?: number | null): void };
+
+export const VOLUMETRICS: any;
+export function createGodraysEffect(options: { colourNode: any; depthNode: any; camera: THREE.Camera; light: THREE.Light; colour?: THREE.ColorRepresentation | null; config?: any; resolutionScale?: number }): any;
+export function createScreenSpaceGodrays(options: { depthNode: any; config?: any }): any;
+/** Seamless tiling 3D fractal noise (one byte per voxel, 0.5 = neutral) used by fog volumes. */
+export function makeNoiseTexture3D(size?: number): THREE.Data3DTexture;
+export function createVolumetricFogVolume(options?: { size?: [number, number, number]; position?: [number, number, number]; colour?: THREE.ColorRepresentation; config?: any; lightsNode?: any; wind?: typeof WIND; noise?: THREE.Data3DTexture | null }): { mesh: THREE.Mesh; material: any; density: UniformNode<number>; setDepthNode(depthNode: any): void; dispose(): void };
+export function createVolumetricPass(options: { volumetricScene: THREE.Scene; sceneDepthNode: any; camera: THREE.Camera; renderScale?: number; resolutionScale?: number; blurSigma?: number; intensity?: number }): { volPass: any; node: any; intensity: UniformNode<number> };
+
+export const LIVE_GRADE_DEFAULTS: Record<string, any>;
+export function createColorGradeUniforms(overrides?: Partial<typeof LIVE_GRADE_DEFAULTS>): LiveGradeUniforms;
+export function applyLiveColorGrade(rgbNode: any, uniforms: LiveGradeUniforms): any;
+export function parseCubeLUT(text: string): { title: string; size: number; domainMin: THREE.Vector3; domainMax: THREE.Vector3; texture3D: THREE.Data3DTexture };
+export function loadCubeLUT(url: string): Promise<{ title: string; size: number; domainMin: THREE.Vector3; domainMax: THREE.Vector3; texture3D: THREE.Data3DTexture }>;
+export function createAutoExposure(options?: { minGain?: number; maxGain?: number; targetLuma?: number; speedUp?: number; speedDown?: number }): {
+  readonly enabled: boolean;
+  setEnabled(on: boolean): void;
+  readonly gain: number;
+  reset(): void;
+  update(dt: number, options?: { estimatedLuminance?: number }): number;
+};
+
+export const ATMOSPHERE: any;
+export const DEFAULT_LIGHT: any;
+export const PROBES: { cubemapSize: number; near: number; far: number; atLightmapLevel: boolean };
+export const SUN_SHADOW: { margin: number; bias: number; normalBias: number; radius: number };
+export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: { atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext }): any;
+export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext }): THREE.Group & { dispose(): void };
+
+export const STARFIELD_DEFAULTS: {
+  count: number;
+  mode: 'dome' | 'frustum';
+  starDistance: { min: number; max: number };
+  fov: number;
+  cameraDistance: number;
+  minSize: number;
+  maxSize: number;
+  brightness: number;
+  twinkle: number;
+  galacticTilt: number;
+  galacticShare: number;
+  seed: number;
+};
+export interface ProceduralStar {
+  x: number;
+  y: number;
+  z: number;
+  distance: number;
+  depthFactor: number;
+  luminosity: number;
+  size: number;
+  color: [number, number, number];
+  heroSpike: number;
+  twinklePhase: number;
+  twinkleSpeed: number;
+}
+export function generateStar(options?: Partial<typeof STARFIELD_DEFAULTS> & { rng?: () => number }): ProceduralStar;
+export function generateStarCatalog(options?: Partial<typeof STARFIELD_DEFAULTS> & { rng?: () => number }): ProceduralStar[];
+export function createStarfield(scene: THREE.Scene | null, options?: Partial<typeof STARFIELD_DEFAULTS> & {
+  visibilityUniform?: UniformNode<number> | null;
+  spinUniform?: UniformNode<number> | null;
+  pole?: THREE.Vector3;
+}): {
+  sprite: THREE.Sprite;
+  material: THREE.SpriteNodeMaterial;
+  catalog: ProceduralStar[];
+  count: number;
+  uniforms: { visibility: UniformNode<number>; spin: UniformNode<number>; brightness: UniformNode<number>; twinkle: UniformNode<number>; origin: UniformNode<THREE.Vector3> };
+  follow(target: THREE.Vector3): void;
+  dispose(): void;
+};
+
+export const DAY: any;
+export function sunAt(hour: number, tilt: number, out?: THREE.Vector3, config?: any): THREE.Vector3;
+export function tiltFor(toward: [number, number, number]): number;
+export function keysAt(hour: number, keys?: any[]): [any, any, number];
+export function createDaylight(options: {
+  sky: any;
+  renderer: THREE.WebGPURenderer;
+  probes?: any[];
+  sunToward?: [number, number, number];
+  sunIntensity?: number;
+  hour?: number | null;
+  minutes?: number | null;
+  query?: URLSearchParams | null;
+  still?: boolean;
+  config?: any;
+  bloomStrength?: number;
+  gradeNames?: string[];
+  context?: LightingContext;
+}): {
+  readonly hour: number;
+  setHour(h: number, options?: { refreshEnv?: boolean }): void;
+  setRate(minutesPerDay: number): void;
+  setExposure(gain: number): void;
+  readonly exposure: number;
+  /** Eye-adaptation gain multiplied with the hour and manual gains. Safe to call every frame. */
+  setAdaptation(gain: number): void;
+  readonly adaptation: number;
+  setGradeOverride(name: string | null): void;
+  readonly gradeOverride: string | null;
+  apply(): void;
+  update(dt: number): void;
+};
+
+export const WEATHER: any;
+export function createWeather(options: { sky: any; query?: URLSearchParams | null; hold?: string | null; config?: any; rng?: () => number }): {
+  readonly name: string;
+  kinds: string[];
+  set(name: string, options?: { refreshEnv?: boolean }): void;
+  update(hour: number): void;
+};
+
+export const STORM_DEFAULTS: Record<string, number>;
+export function createStormSystem(scene: THREE.Scene, options?: {
+  sky?: any;
+  rainCount?: number;
+  boxSpan?: number;
+  boxHeight?: number;
+  fallSpeed?: number;
+  wetTarget?: number;
+  enabled?: boolean;
+  context?: LightingContext;
+}): {
+  group: THREE.Group;
+  rainMesh: THREE.InstancedMesh;
+  lightningLight: THREE.DirectionalLight;
+  readonly enabled: boolean;
+  readonly intensity: number;
+  readonly wetness: number;
+  readonly flash: number;
+  setEnabled(on: boolean): void;
+  triggerLightning(): void;
+  update(dt?: number): void;
+  dispose(): void;
+};
+
+export function createTourController(options: {
+  camera: THREE.Camera;
+  controls: any;
+  cameras: Record<string, { pos: [number, number, number]; target: [number, number, number] }>;
+  daylight?: any;
+  segmentSeconds?: number;
+  sweepDaylight?: boolean;
+  hoursPerSecond?: number;
+  onStateChange?: (active: boolean) => void;
+}): { readonly active: boolean; start(): boolean; stop(): boolean; toggle(): boolean; update(dt?: number): void };
+
+export function createSunScrubber(options: {
+  domElement: HTMLElement;
+  daylight: any;
+  controls?: any;
+  hoursPerWidth?: number;
+  onScrub?: (hour: number, done?: boolean) => void;
+}): { readonly dragging: boolean; dispose(): void };
+
+export function createFlashlight(scene: THREE.Scene, options?: {
+  colour?: THREE.ColorRepresentation;
+  intensity?: number;
+  distance?: number;
+  angle?: number;
+  penumbra?: number;
+  decay?: number;
+  castShadow?: boolean;
+  shadowMapSize?: number;
+  enabled?: boolean;
+}): {
+  light: THREE.SpotLight;
+  readonly enabled: boolean;
+  setEnabled(on: boolean): void;
+  toggle(): boolean;
+  update(camera: THREE.Camera, dt?: number): void;
+  dispose(): void;
+};
+
+export function captureScreenshot(renderer: THREE.WebGPURenderer, filename?: string): boolean;
+
+export const POST: any;
+export const hourly: LightingContext['hourly'];
+export const GRADE_NAMES: string[];
+export function makeGradeLUT(grade: any, size?: number): THREE.Data3DTexture;
+export function makeIdentityLUT(size?: number): THREE.Data3DTexture;
+export function displayOf(colour: any, gradeAmount?: any, options?: { config?: any; customLut?: any; context?: LightingContext }): any;
+export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, quality?: Partial<QualityPreset>, options?: {
+  tone?: 'aces' | 'agx';
+  occlusion?: THREE.Scene | null;
+  sun?: THREE.DirectionalLight | null;
+  sky?: any;
+  godraysLight?: THREE.Light | null;
+  upscale?: { scale: number; sharpness?: number; fsr?: boolean };
+  mirror?: any;
+  config?: any;
+  context?: LightingContext;
+}): {
+  pipeline: any;
+  scenePass: any;
+  gradeAmount: UniformNode<number>;
+  sharpness: UniformNode<number>;
+  upscale: any;
+  liveGrade: LiveGradeUniforms;
+  godrays: any;
+  dof: { focusDistance: UniformNode<number>; focalLength: UniformNode<number>; bokehScale: UniformNode<number> } | null;
+  chromaticAberration: UniformNode<number> | null;
+  ssgi: any;
+  ssr: any;
+  /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
+  ao: any | null;
+  /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
+  prePass: any | null;
+  setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
+  render(): void;
+  dispose(): void;
+};
+
+export const REFLECT: any;
+export function reflectOutput(): any;
+export function reflectBlend(): THREE.BlendMode;
+export function groundReflect(options: { pool?: any; wet?: any; relief?: any; config?: any; context?: LightingContext }): any;
+export function createReflection(options: any): any;
+
+export const LAMP_LIGHTS: any;
+export function createLampPools(scene: THREE.Scene, caps?: Record<string, number>): Record<string, THREE.PointLight[]>;
+export function extractEmissiveSources(meshes: THREE.Object3D[], resolveEmissive: (mat: any, mesh: THREE.Mesh) => { colour: THREE.ColorRepresentation; glow: number } | null, options?: any): any[];
+export function createLampPoolController(options: { pools: Record<string, THREE.PointLight[]>; sources: Record<string, any[]>; config?: any; context?: LightingContext }): { sources: Record<string, number>; update(camera: THREE.Camera, dt?: number, shareOverride?: number | null): void };
+
+export const SHADOW_ONLY: number;
+export function enableShadowLayer(light: THREE.Light): void;
+export function solidShadow(material: any): boolean;
+export function mergeStillDepth(root: THREE.Object3D, meshes: THREE.Object3D[]): { merged: number; proxies: THREE.Mesh[] };
+export function mirrorInstances(root: THREE.Object3D, meshes: THREE.InstancedMesh[]): { sync(): void };
+export function mergeInstanceShadows(root: THREE.Object3D, entries: any[], sun?: THREE.Light): { merged: number; proxies: THREE.Mesh[]; triangles: number };
+export function mergeStillShadows(root: THREE.Object3D, meshes: THREE.Object3D[], sun?: THREE.Light): { merged: number; proxies: THREE.Mesh[]; triangles: number };
+export const CONTACT: { max: number; strength: number; softness: number; lift: number; fadeHeight: number };
+export function createContactShadows(scene: THREE.Scene, config?: Partial<typeof CONTACT>): any;
+
+export function createAudit(options: any): () => Record<string, any>;
+export const CONTROLS: any;
+export function createControls(options: any): { panel: HTMLElement; toggle(show?: boolean): void; syncHour(): void; setPathTracingChecked(on: boolean): void; dispose(): void };
+
+export const TRACE: {
+  bounces: number;
+  samples: number;
+  sky: [number, number];
+  random: 'sobol' | 'blue-dither';
+  transmissiveBackground: 'environment' | 'overlay';
+  denoise: boolean;
+  wipe: number;
+};
+export function renderSkyEquirect(renderer: THREE.WebGPURenderer, sky: any, size?: [number, number]): Promise<THREE.DataTexture>;
+export function createPathTraced(options: any): Promise<any>;
+
+// Look Presets & Themes
+export const LOOK_PRESET_VERSION: number;
+export interface LookPreset {
+  version: 1;
+  name?: string;
+  description?: string;
+  hour?: number;
+  weather?: 'haze' | 'light' | 'clear' | 'blue';
+  wind?: number;
+  windDirection?: number;
+  fog?: { scale?: number; noise?: number; volumetricIntensity?: number };
+  exposure?: number;
+  bloomGain?: number;
+  gradeIntensity?: number;
+  gradeOverride?: 'day' | 'dusk' | 'night' | null;
+  liveGrade?: Partial<Record<'temperature' | 'tint' | 'contrast' | 'saturation' | 'vibrance' | 'lift' | 'gamma' | 'gain', number>>;
+}
+export const LOOK_THEMES: Record<string, LookPreset>;
+export const LOOK_THEME_IDS: string[];
+export function validateLookPreset(preset: unknown): { valid: boolean; errors: string[] };
+export function serializeLook(options?: { name?: string; description?: string; daylight?: any; weather?: any; sky?: any; post?: any; context?: LightingContext }): LookPreset;
+export function applyLookPreset(presetOrId: string | LookPreset, targets?: { daylight?: any; weather?: any; sky?: any; post?: any; onWindChange?: (v: number) => void; context?: LightingContext }): LookPreset;
+export function encodeLookToParam(preset: LookPreset): string;
+export function decodeLookFromParam(param: string | null | undefined): LookPreset | null;
+
+// Photometric Lights & Clustered Forward+
+export const IES_PROFILES: string[];
+export const PROJECTION_PATTERNS: string[];
+export function parseIESProfile(text: string, options?: { type?: THREE.TextureDataType }): THREE.DataTexture;
+export function loadIESProfile(url: string, options?: { type?: THREE.TextureDataType }): Promise<THREE.DataTexture>;
+export function makeProceduralIESTexture(profile?: 'sconce' | 'downlight' | 'gallery' | 'streetlamp'): THREE.DataTexture;
+export function createIESSpotLight(scene: THREE.Scene, options?: any): { light: any; setIntensity(v: number): void; setColour(c: THREE.ColorRepresentation): void; setProfile(p: string | THREE.Texture): void; dispose(): void };
+export function makeProjectionTexture(options?: { kind?: 'stained-glass' | 'caustics' | 'blinds'; size?: number }): THREE.DataTexture;
+export function createProjectorLight(scene: THREE.Scene, options?: any): { light: any; readonly texture: THREE.Texture | null; setIntensity(v: number): void; setColour(c: THREE.ColorRepresentation): void; setPattern(p: string | THREE.Texture): void; dispose(): void };
+export function enableClusteredLighting(renderer: THREE.WebGPURenderer, options?: { maxLights?: number; tileSize?: number; zSlices?: number; maxLightsPerCluster?: number }): any;
+
+// Adaptive Resolution Auto-Scaler
+export const AUTOSCALER_DEFAULTS: Record<string, number>;
+export function createAutoScaler(options?: {
+  post?: any;
+  renderer?: THREE.WebGPURenderer | null;
+  initialScale?: number | null;
+  targetFps?: number;
+  minScale?: number;
+  maxScale?: number;
+  stepDown?: number;
+  stepUp?: number;
+  windowSize?: number;
+  cooldownMs?: number;
+  enabled?: boolean;
+  onScaleChange?: (scale: number) => void;
+  context?: LightingContext;
+}): {
+  readonly enabled: boolean;
+  readonly scale: number;
+  readonly targetFps: number;
+  readonly adjustments: number;
+  setEnabled(on: boolean): void;
+  setTargetFps(fps: number): void;
+  setScale(scale: number): boolean;
+  sample(dtMs: number, nowMs?: number): number;
+  stats(): { enabled: boolean; scale: number; targetFps: number; avgMs: number; adjustments: number };
+};
+
+// Real-Time Hybrid BVH Ray Tracing & GPU LightMapper
+export const RAYTRACING_DEFAULTS: Record<string, number>;
+export function collectTraceableMeshes(root: THREE.Object3D, options?: { skip?: Set<string>; filter?: (obj: THREE.Object3D) => boolean }): THREE.Mesh[];
+export function createRayTracedLighting(scene: THREE.Scene, options?: any): Promise<{
+  bvhData: any;
+  meshes: THREE.Mesh[];
+  uniforms: Record<string, UniformNode>;
+  shadowNode(worldPos?: any, worldNormal?: any): any;
+  aoNode(worldPos?: any, worldNormal?: any): any;
+  createContextNode(options?: { sun?: THREE.Light | null; baseContext?: any }): any;
+  setShadowEnabled(on: boolean): void;
+  setAOEnabled(on: boolean): void;
+  setShadowSoftness(rad: number): void;
+  setAORadius(r: number): void;
+  update(sunDir?: THREE.Vector3, frameIndex?: number | null): void;
+  updateTransforms(): void;
+  rebuild(targetScene?: THREE.Scene): void;
+  dispose(): void;
+}>;
+
+export const LIGHTMAP_DEFAULTS: Record<string, number>;
+export function ensureLightmapUVs(meshes: THREE.Mesh[], options?: { padding?: number; force?: boolean }): { packed: number; skipped: number };
+export function createGPULightMapper(options: {
+  renderer: THREE.WebGPURenderer;
+  scene: THREE.Scene;
+  meshes?: THREE.Mesh[] | null;
+  size?: number;
+  vxgiResolution?: number;
+  vxgiBounces?: number;
+  coneCount?: number;
+  maxSamples?: number;
+  directLights?: THREE.Light[];
+  irradianceNode?: any;
+  lightMapIntensity?: number;
+  autoEnsureUV1?: boolean;
+  forceUV1?: boolean;
+}): any;
+
+// Guardrails, Diagnostics & Debug Views
+export const SAMPLER_BUDGET_LIMIT: number;
+export const DEBUG_VIEWS: Array<'lit' | 'albedo' | 'normals' | 'metalrough' | 'ao' | 'sampler-heatmap'>;
+export function inspectMaterials(scene: THREE.Object3D, options?: { maxSamplers?: number; warnAt?: number }): {
+  ok: boolean;
+  limit: number;
+  warnAt: number;
+  totalMaterials: number;
+  overBudget: number;
+  nearBudget: number;
+  maxEstimated: number;
+  materials: Array<{ name: string; type: string; uuid: string; slots: string[]; customNodeTextures: number; estimatedSamplers: number; status: 'ok' | 'warn' | 'over' }>;
+};
+export function createDebugViewController(scene: THREE.Scene, options?: { maxSamplers?: number }): {
+  modes: typeof DEBUG_VIEWS;
+  readonly mode: (typeof DEBUG_VIEWS)[number];
+  setMode(mode: (typeof DEBUG_VIEWS)[number]): (typeof DEBUG_VIEWS)[number];
+  inspect(options?: any): ReturnType<typeof inspectMaterials>;
+  dispose(): void;
+};
+
+// Turnkey Facade & glTF Auto-Wirer
+export function prepareGLTF(gltfOrRoot: any, rig?: any, options?: any): {
+  root: THREE.Object3D;
+  staticMeshes: THREE.Mesh[];
+  glowingMeshes: THREE.Mesh[];
+  emissiveSources: any[];
+  upgradedMaterials: Array<{ mesh: THREE.Object3D; from: any; to: any; kind: string }>;
+  report: ReturnType<typeof inspectMaterials>;
+};
+export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: any): any;
+
+// Shaders
+export const BAKED_FLOOR: { occlusion: number; sky: number };
+export const BAKED_AO: { amount: number };
+export const BAKED_SUN: { band: number };
+export const SKY_LIGHT: { specular: number; far: number };
+export class SkyReflection extends THREE.EnvironmentNode {
+  constructor(envNode: any, visibility: any);
+}
+export function applyBakedLight(material: any, options?: any): any;
+export function applyFarLight(material: any, options?: any): any;
+
+export const SURFACE: any;
+export const HEX_TILING: { rate: number; contrast: number; turn: number };
+export const LAMP_NIGHT: { sun: [number, number]; lens: number };
+export function hash22(p: any): any;
+export function hexTiles(coords: any, gx: any, gy: any, config?: any, options?: { context?: LightingContext }): any[];
+export function hexRead(map: THREE.Texture, tiles: any[]): any;
+export function hexNormal(map: THREE.Texture, tiles: any[]): any;
+export function bumpOn(n: any, h: any): any;
+export function makeVariationTexture(size?: number): THREE.DataTexture;
+export const tangentView: any;
+export function parallaxOcclusion(heightTexture: THREE.Texture, coords: any, depthUV: number, steps: number, strength: any): any;
+export function tilingBreakRead(uvNode: any, gx: any, gy: any, variation: THREE.Texture, options?: { cellScale?: number; worldYFactor?: number }): (map: THREE.Texture) => any;
+export function stackCompressedTextures(textures: THREE.CompressedTexture[], name?: string): THREE.CompressedArrayTexture | null;
+export function createEmissiveMaterial(options?: any): THREE.MeshStandardNodeMaterial;
+export function createLayeredSurfaceMaterial(options: any): THREE.MeshStandardNodeMaterial;
+
+export const FROND: any;
+export const FOLIAGE_PRESETS: any;
+export function fadeMask(options?: { context?: LightingContext }): any;
+export function swayFoliage(material: any, options?: any): any;
+export function createFoliageMaterial(options: any): THREE.MeshPhysicalNodeMaterial;
+
+export const SPILLS: any;
+export function createSpills(markers?: Array<{ id?: string; at: [number, number, number]; scale?: number; rot?: number }>, configOverrides?: any): any;
+
+export const WATER_DEFAULTS: any;
+export function createWaterMaterial(options?: { name?: string; env?: THREE.Texture | null; lightSets?: any; planarReflect?: boolean; config?: any; context?: LightingContext }): THREE.MeshPhysicalNodeMaterial;
+export function createGlassMaterial(options?: { name?: string; colour?: THREE.ColorRepresentation; attenuationColor?: THREE.ColorRepresentation; attenuationDistance?: number; ior?: number; roughness?: number; transmission?: number; thickness?: number; dispersion?: number; env?: THREE.Texture | null; lightSets?: any }): THREE.MeshPhysicalNodeMaterial;
+
+export const SUBSURFACE_DEFAULTS: any;
+export function createSubsurfaceMaterial(options?: { name?: string; map?: THREE.Texture | null; normalMap?: THREE.Texture | null; thicknessNode?: any; env?: THREE.Texture | null; lightSets?: any; config?: any; context?: LightingContext }): THREE.MeshPhysicalNodeMaterial;

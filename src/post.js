@@ -1,0 +1,506 @@
+// WebGPU post-processing pipeline on Three.js r187 `RenderPipeline`:
+// depth/normal prepass -> ambient-only GTAO + packed SSS contact shadows ->
+// scene pass -> planar reflection composite -> optional SSR -> optional SSGI ->
+// volumetric god rays -> selective bloom (+ optional lens flare) -> optional DoF ->
+// motion blur -> TRAA (with sub-native fix) / FXAA / SMAA -> ACES/AgX tone mapping ->
+// hourly 3D LUT + optional custom `.cube` LUT + live parametric color grading ->
+// vignette -> optional chromatic aberration -> FSR 1 (EASU + RCAS) -> film grain.
+import * as THREE from 'three/webgpu';
+import {
+  pass, mrt, output, velocity, normalView, metalness, roughness, diffuseColor,
+  int, min, renderOutput, vec3, vec4, float, uniform, screenUV, time,
+  fract, sin, dot, vec2, luminance, mix, texture3D, builtinAOContext, builtinShadowContext,
+  convertToTexture, perspectiveDepthToViewZ, positionView, smoothstep, abs, rtt,
+} from 'three/tsl';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { sss } from 'three/addons/tsl/display/SSSNode.js';
+import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { lensflare } from 'three/addons/tsl/display/LensflareNode.js';
+import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
+import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { smaa } from 'three/addons/tsl/display/SMAANode.js';
+import { lut3D } from 'three/addons/tsl/display/Lut3DNode.js';
+import { motionBlur } from 'three/addons/tsl/display/MotionBlur.js';
+import { fsr1 } from 'three/addons/tsl/display/FSR1Node.js';
+import { applyMipBias } from './upscale.js';
+import { reflectOutput, reflectBlend } from './reflect.js';
+import { applyLiveColorGrade } from './grading.js';
+import { createGodraysEffect, createScreenSpaceGodrays, createVolumetricPass } from './volumetrics.js';
+import { defaultContext } from './context.js';
+
+export const POST = {
+  tone: 'aces',
+  exposure: { agx: 1.12, aces: 1.08 },
+  bloom: { strength: 0.32, radius: 0.6, threshold: 1.6 },
+  grade: { size: 32, intensity: 1.0 },
+  grades: {
+    day: { contrast: 1.14, saturation: 1.0, shadows: [0.93, 0.98, 1.08], highlights: [1.07, 1.0, 0.9], lift: 0.012 },
+    dusk: { contrast: 1.15, saturation: 1.08, shadows: [0.96, 0.94, 1.1], highlights: [1.1, 0.99, 0.86], lift: 0.012 },
+    night: { contrast: 1.08, saturation: 1.12, shadows: [0.95, 0.97, 1.08], highlights: [1.06, 1.0, 0.92], lift: 0.02 },
+  },
+  grain: 0.022,
+  ao: { thickness: 1.0, power: 1.25, match: 0.25 },
+  contact: { length: 0.6, thickness: 0.35, amount: 0.85 },
+  vignette: 0.22,
+  motionBlur: { amount: 0.5, samples: 12, most: 0.025 },
+  lensflare: { threshold: 0.6, ghostSamples: 4, ghostSpacing: 0.25, ghostAttenuationFactor: 20, downSampleRatio: 4 },
+  dof: { focusDistance: 12, focalLength: 10, bokehScale: 1.5 },
+  chromaticAberration: { strength: 0.35, scale: 1.1 },
+};
+
+// The LOD dither pattern repeats after this many frames, which keeps the frame counter small enough
+// to stay exact in a 32-bit float once multiplied in the shader.
+const FADE_FRAMES = 64;
+
+export const hourly = defaultContext.hourly;
+export const GRADE_NAMES = Object.keys(POST.grades);
+
+/** Builds a 3D float Data3DTexture color-grading LUT from a grade specification. */
+export function makeGradeLUT(G, size = POST.grade.size) {
+  const n = size, data = new Float32Array(n * n * n * 4);
+  for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) {
+    let c = [r / (n - 1), g / (n - 1), b / (n - 1)];
+    const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const hi = Math.min(1, Math.max(0, (lum - 0.25) / 0.6)), lo = 1 - hi;
+    c = c.map((v, i) => v * (G.shadows[i] * lo + G.highlights[i] * hi));
+    c = c.map((v) => (v - 0.5) * G.contrast + 0.5 + G.lift * (1 - v));
+    const l2 = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    c = c.map((v) => Math.min(1, Math.max(0, l2 + (v - l2) * G.saturation)));
+    const i = (b * n * n + g * n + r) * 4;
+    data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 1;
+  }
+  const lut = new THREE.Data3DTexture(data, n, n, n);
+  lut.format = THREE.RGBAFormat;
+  lut.type = THREE.FloatType;
+  lut.minFilter = lut.magFilter = THREE.LinearFilter;
+  lut.wrapS = lut.wrapT = lut.wrapR = THREE.ClampToEdgeWrapping;
+  lut.colorSpace = THREE.NoColorSpace;
+  lut.needsUpdate = true;
+  return lut;
+}
+
+/** Builds a neutral identity 3D LUT texture (used as default placeholder for custom `.cube` LUT slot). */
+export function makeIdentityLUT(size = 8) {
+  const data = new Float32Array(size * size * size * 4);
+  for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+    const i = (b * size * size + g * size + r) * 4;
+    data[i] = r / (size - 1);
+    data[i + 1] = g / (size - 1);
+    data[i + 2] = b / (size - 1);
+    data[i + 3] = 1;
+  }
+  const lut = new THREE.Data3DTexture(data, size, size, size);
+  lut.format = THREE.RGBAFormat;
+  lut.type = THREE.FloatType;
+  lut.minFilter = lut.magFilter = THREE.LinearFilter;
+  lut.wrapS = lut.wrapT = lut.wrapR = THREE.ClampToEdgeWrapping;
+  lut.colorSpace = THREE.NoColorSpace;
+  lut.needsUpdate = true;
+  return lut;
+}
+
+function mergePostConfig(overrides) {
+  if (!overrides) return POST;
+  return {
+    ...POST,
+    ...overrides,
+    exposure: { ...POST.exposure, ...(overrides.exposure || {}) },
+    bloom: { ...POST.bloom, ...(overrides.bloom || {}) },
+    grade: { ...POST.grade, ...(overrides.grade || {}) },
+    grades: { ...POST.grades, ...(overrides.grades || {}) },
+    ao: { ...POST.ao, ...(overrides.ao || {}) },
+    contact: { ...POST.contact, ...(overrides.contact || {}) },
+    motionBlur: { ...POST.motionBlur, ...(overrides.motionBlur || {}) },
+    lensflare: { ...POST.lensflare, ...(overrides.lensflare || {}) },
+    dof: { ...POST.dof, ...(overrides.dof || {}) },
+    chromaticAberration: { ...POST.chromaticAberration, ...(overrides.chromaticAberration || {}) },
+  };
+}
+
+/**
+ * Tone-mapping + sRGB output + blended 3D LUT grades + optional custom `.cube` LUT +
+ * live parametric coloration + vignette.
+ * Shared with `pathtraced.js` so real-time and path-traced coloration stay identical.
+ */
+export function displayOf(colour, gradeAmount = uniform(POST.grade.intensity), {
+  config = POST,
+  customLut = null,
+  context: ctx = defaultContext,
+} = {}) {
+  let display = renderOutput(colour);
+  const names = Object.keys(config.grades);
+  const graded = names.map((name) => lut3D(display, texture3D(makeGradeLUT(config.grades[name], config.grade.size)), config.grade.size, gradeAmount).rgb);
+  let rgb = graded.reduce((sum, g, i) => {
+    const part = g.mul(ctx.hourly.grades.element(i));
+    return sum ? sum.add(part) : part;
+  }, null);
+
+  if (customLut) {
+    const customRgb = lut3D(vec4(rgb, 1), customLut.texNode, customLut.size, gradeAmount).rgb;
+    rgb = mix(rgb, customRgb, customLut.mix);
+  }
+
+  // Live parametric color grading (zero shader rebuilds)
+  if (ctx.liveGrade) rgb = applyLiveColorGrade(rgb, ctx.liveGrade);
+
+  const centred = screenUV.sub(0.5);
+  return vec4(rgb.mul(float(1).sub(dot(centred, centred).mul(config.vignette * 2.4))), 1);
+}
+
+export function createPost(renderer, scene, camera, quality = {}, {
+  tone = POST.tone,
+  occlusion = null,
+  volumetricScene = null,
+  raytracing = null,
+  sun = null,
+  sky = null,
+  godraysLight = null,
+  upscale = { scale: 1, sharpness: 2, fsr: false },
+  mirror = null,
+  config: configOverrides = null,
+  context: ctx = defaultContext,
+} = {}) {
+  const P = mergePostConfig(configOverrides);
+  const scale = upscale.scale ?? 1;
+  applyMipBias(renderer, scale, { context: ctx });
+  renderer.toneMapping = tone === 'aces' ? THREE.ACESFilmicToneMapping : THREE.AgXToneMapping;
+  renderer.toneMappingExposure = P.exposure[tone] ?? 1;
+
+  const pipeline = new THREE.RenderPipeline(renderer);
+  pipeline.outputColorTransform = false;
+
+  const useTRAA = quality.aa === 'traa';
+  const moving = useTRAA || !!quality.motionBlur;
+  const useSSGI = !!quality.ssgi;
+  const useSSR = !!quality.ssr;
+  const needsNormals = useSSGI || useSSR;
+
+  const scenePass = pass(scene, camera, useTRAA || !quality.msaa ? { samples: 0 } : undefined);
+  if (moving || mirror || needsNormals) {
+    const targets = mrt({
+      output,
+      ...(moving ? { velocity } : {}),
+      ...(mirror ? { reflect: reflectOutput() } : {}),
+      ...(needsNormals ? { normal: normalView } : {}),
+      ...(useSSGI ? { diffuseColor } : {}),
+      ...(useSSR ? { metalrough: vec2(metalness, roughness) } : {}),
+    });
+    if (mirror) targets.setBlendMode('reflect', reflectBlend());
+    scenePass.setMRT(targets);
+  }
+  scenePass.setResolutionScale(scale);
+
+  const depth = scenePass.getTextureNode('depth');
+  let colour = scenePass.getTextureNode('output');
+  if (mirror) colour = mirror.composite(colour, scenePass.getTextureNode('reflect'));
+
+  let aoPass = null, bloomPass = null, prePass = null;
+  let aoCamera = null, near = null, far = null;
+  // SSGI computes its own ambient occlusion term, so GTAO on top of it would darken twice and pay for
+  // the most expensive pass in the pipeline. Contact shadows still need the depth prepass.
+  const useAO = !!quality.ao && !useSSGI;
+  const useContact = !!(quality.ao && quality.contact && sun);
+  if (occlusion && (useAO || useContact)) {
+    aoCamera = new THREE.PerspectiveCamera();
+    near = uniform(camera.near);
+    far = uniform(camera.far);
+    prePass = pass(occlusion, aoCamera, { samples: 0 });
+    prePass.setMRT(mrt({ output: normalView }));
+    prePass.setResolutionScale(scale);
+    const preDepth = prePass.getTextureNode('depth');
+    if (useAO) {
+      aoPass = ao(preDepth, prePass.getTextureNode(), aoCamera);
+      aoPass.resolutionScale = quality.ao.scale * scale;
+      aoPass.samples.value = quality.ao.samples;
+      aoPass.radius.value = quality.ao.radius;
+      aoPass.thickness.value = P.ao.thickness;
+      aoPass.scale.value = P.ao.power;
+      aoPass.useTemporalFiltering = !!quality.ao.temporal && useTRAA;
+    }
+
+    let contact = float(1);
+    if (useContact) {
+      const sssPass = sss(preDepth, aoCamera, sun);
+      sssPass.maxDistance.value = P.contact.length;
+      sssPass.thickness.value = P.contact.thickness;
+      sssPass.quality.value = quality.contact.quality;
+      sssPass.resolutionScale = quality.contact.scale * scale;
+      contact = sssPass.getTextureNode().sample(screenUV).r;
+    }
+    // Nearest filtering makes this texture unfilterable, so every lit material reads it with
+    // `textureLoad` and spends none of WebGPU's 16 samplers per shader stage on it. It is the same
+    // size as the scene pass, so a nearest read at `screenUV` returns the exact texel.
+    const packed = convertToTexture(vec4(
+      aoPass ? aoPass.getTextureNode().sample(screenUV).r : float(1),
+      perspectiveDepthToViewZ(preDepth.sample(screenUV), near, far),
+      contact,
+      1,
+    ), null, null, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    if (scale < 1) packed.setResolutionScale(scale);
+    const read = packed.sample(screenUV);
+    const own = float(1).sub(smoothstep(P.ao.match, P.ao.match * 3, abs(positionView.z.sub(read.g)).div(positionView.z.negate().mul(0.02).add(1))));
+    const occlusionContext = aoPass ? builtinAOContext(mix(float(1), read.r, own.mul(quality.ao.amount))) : null;
+    scenePass.contextNode = useContact
+      ? builtinShadowContext(mix(float(1), read.b, own.mul(P.contact.amount)), sun, occlusionContext)
+      : occlusionContext;
+  }
+
+  // Optional real-time GPU BVH ray-traced sun shadows & RTAO
+  if (raytracing && typeof raytracing.createContextNode === 'function') {
+    scenePass.contextNode = raytracing.createContextNode({
+      sun,
+      baseContext: scenePass.contextNode || null,
+    });
+  }
+
+  // Real-time Screen-Space Reflections (SSR) for curved metals & glossy walls
+  let ssrPass = null;
+  if (useSSR) {
+    const ssrCfg = typeof quality.ssr === 'object' ? quality.ssr : {};
+    const mr = scenePass.getTextureNode('metalrough');
+    // SSRNode samples its colour input as a texture; after the planar-reflection composite it is an expression.
+    ssrPass = ssr(convertToTexture(colour), depth, scenePass.getTextureNode('normal'), {
+      metalnessNode: mr.r,
+      roughnessNode: mr.g,
+      camera,
+    });
+    ssrPass.resolutionScale = (ssrCfg.scale ?? 0.5) * scale;
+    ssrPass.maxDistance.value = ssrCfg.maxDistance ?? 15;
+    ssrPass.quality.value = ssrCfg.quality ?? 0.5;
+    ssrPass.thickness.value = ssrCfg.thickness ?? 0.15;
+    // SSRNode returns reflected radiance already weighted by Fresnel and distance, with the ray hit
+    // distance in alpha (it drives the roughness blur). It is not an opacity, so the result is added.
+    colour = vec4(colour.rgb.add(ssrPass.getTextureNode().rgb), colour.a);
+  }
+
+  // Real-time Screen-Space Global Illumination (SSGI)
+  let ssgiPass = null;
+  if (useSSGI) {
+    const giCfg = typeof quality.ssgi === 'object' ? quality.ssgi : {};
+    ssgiPass = ssgi(colour, depth, scenePass.getTextureNode('normal'), camera);
+    ssgiPass.resolutionScale = (giCfg.scale ?? 0.5) * scale;
+    ssgiPass.sliceCount.value = giCfg.slices ?? 1;
+    ssgiPass.stepCount.value = giCfg.steps ?? 10;
+    ssgiPass.giIntensity.value = giCfg.intensity ?? 5;
+    ssgiPass.aoIntensity.value = giCfg.aoIntensity ?? 0.8;
+    ssgiPass.radius.value = giCfg.radius ?? 10;
+    ssgiPass.useTemporalFiltering = useTRAA;
+    const gi = ssgiPass.getGINode();
+    const giAO = ssgiPass.getAONode();
+    const albedo = scenePass.getTextureNode('diffuseColor');
+    colour = vec4(colour.rgb.mul(mix(float(1), giAO.r, 0.5)).add(albedo.rgb.mul(gi.rgb)), colour.a);
+  }
+
+  // Half-resolution denoised 3D raymarched volumetric fog pass (VolumeNodeMaterial)
+  let volumetricCtrl = null;
+  if (quality.volumetricFog !== false && volumetricScene) {
+    const vfCfg = typeof quality.volumetricFog === 'object' ? quality.volumetricFog : {};
+    volumetricCtrl = createVolumetricPass({
+      volumetricScene,
+      sceneDepthNode: depth.sample(screenUV),
+      camera,
+      renderScale: scale,
+      resolutionScale: vfCfg.scale ?? 0.5,
+      blurSigma: vfCfg.blur ?? 2.0,
+      intensity: vfCfg.intensity ?? 1.0,
+    });
+    colour = vec4(colour.rgb.add(volumetricCtrl.node.rgb), colour.a);
+  }
+
+  // Volumetric God Rays (shadow-map raymarched when a non-CSM light is given, or screen-space radial shafts)
+  let godraysCtrl = null;
+  if (quality.godrays) {
+    const grCfg = typeof quality.godrays === 'object' ? quality.godrays : {};
+    const targetLight = godraysLight || sun;
+    const canShadowRaymarch = grCfg.mode === 'shadow' && targetLight && targetLight.castShadow && !(targetLight.shadow && targetLight.shadow.shadowNode);
+    if (canShadowRaymarch) {
+      godraysCtrl = createGodraysEffect({
+        colourNode: colour,
+        depthNode: depth,
+        camera,
+        light: targetLight,
+        config: grCfg,
+        resolutionScale: scale,
+      });
+      colour = godraysCtrl.node;
+    } else if (sky || sun) {
+      godraysCtrl = createScreenSpaceGodrays({ depthNode: depth, config: grCfg });
+      colour = vec4(colour.rgb.add(godraysCtrl.node), colour.a);
+    }
+  }
+
+  if (quality.bloom) {
+    bloomPass = bloom(colour, ctx.hourly.bloom.mul(ctx.hourly.bloomGain), P.bloom.radius, P.bloom.threshold);
+    bloomPass.setResolutionScale(bloomPass.getResolutionScale() * scale);
+    colour = colour.add(bloomPass);
+    if (quality.lensflare) {
+      const lfCfg = typeof quality.lensflare === 'object' ? { ...P.lensflare, ...quality.lensflare } : P.lensflare;
+      const flare = lensflare(bloomPass, {
+        threshold: lfCfg.threshold,
+        ghostSamples: lfCfg.ghostSamples,
+        ghostSpacing: lfCfg.ghostSpacing,
+        ghostAttenuationFactor: lfCfg.ghostAttenuationFactor,
+        downSampleRatio: lfCfg.downSampleRatio,
+      });
+      colour = colour.add(flare);
+    }
+  }
+
+  // Depth of Field (Bokeh)
+  let dofControls = null;
+  if (quality.dof) {
+    const dofCfg = typeof quality.dof === 'object' ? { ...P.dof, ...quality.dof } : P.dof;
+    const focusDistance = uniform(dofCfg.focusDistance);
+    const focalLength = uniform(dofCfg.focalLength);
+    const bokehScale = uniform(dofCfg.bokehScale);
+    const camNear = uniform(camera.near);
+    const camFar = uniform(camera.far);
+    const viewZ = perspectiveDepthToViewZ(depth, camNear, camFar);
+    colour = dof(colour, viewZ, focusDistance, focalLength, bokehScale);
+    dofControls = { focusDistance, focalLength, bokehScale, _near: camNear, _far: camFar };
+  }
+
+  const low = (node) => rtt(node, null, null, { resolutionScale: scale });
+  if (quality.motionBlur) {
+    const MB = P.motionBlur;
+    const v = scenePass.getTextureNode('velocity').xy.mul(MB.amount), len = v.length();
+    colour = motionBlur(low(colour), v.mul(min(float(1), float(MB.most).div(len.max(1e-6)))), int(MB.samples));
+  }
+
+  if (useTRAA) {
+    if (scale < 1 && bloomPass) colour = low(colour);
+    const traaPass = traa(colour, depth, scenePass.getTextureNode('velocity'), camera);
+    if (scale < 1) {
+      const offset = traaPass.setViewOffset.bind(traaPass), before = traaPass.updateBefore.bind(traaPass);
+      traaPass.setViewOffset = (w, h) => offset(Math.round(w * scale), Math.round(h * scale));
+      let madeFor = '';
+      traaPass.updateBefore = (frame) => {
+        before(frame);
+        const history = traaPass._historyRenderTarget, current = traaPass.depthNode.value;
+        if (!history || !current || !current.image || current.image.width !== history.width || current.image.height !== history.height) return;
+        const key = `${history.width}x${history.height}`;
+        if (madeFor !== key) {
+          const fresh = new THREE.DepthTexture(history.width, history.height);
+          fresh.format = current.format;
+          fresh.type = current.type;
+          history.depthTexture.dispose();
+          history.depthTexture = fresh;
+          traaPass._previousDepthNode.value = fresh;
+          madeFor = key;
+        }
+        frame.renderer.copyTextureToTexture(current, history.depthTexture);
+      };
+    }
+    colour = traaPass;
+  }
+
+  // Custom `.cube` LUT slot (live swappable without rebuilding pipeline)
+  const identityLut = makeIdentityLUT(8);
+  const customLut = {
+    texNode: texture3D(identityLut),
+    size: uniform(8),
+    mix: uniform(0),
+    activeTexture: null,
+  };
+
+  const gradeAmount = uniform(P.grade.intensity);
+  let display = displayOf(colour, gradeAmount, { config: P, customLut, context: ctx });
+
+  // Chromatic Aberration
+  let caStrength = null;
+  if (quality.chromaticAberration) {
+    const caCfg = typeof quality.chromaticAberration === 'object' ? { ...P.chromaticAberration, ...quality.chromaticAberration } : P.chromaticAberration;
+    caStrength = uniform(caCfg.strength);
+    display = chromaticAberration(display, caStrength, vec2(0.5, 0.5), caCfg.scale);
+  }
+
+  if (quality.aa === 'fxaa') display = fxaa(scale < 1 ? low(display) : display);
+  if (quality.aa === 'smaa') {
+    const smaaPass = smaa(scale < 1 ? low(display) : rtt(display));
+    if (scale < 1) {
+      const size = smaaPass.setSize.bind(smaaPass);
+      smaaPass.setSize = (w, h) => size(Math.round(w * scale), Math.round(h * scale));
+    }
+    display = smaaPass;
+  }
+
+  const sharpness = uniform(upscale.sharpness ?? 0.25);
+  if (upscale.fsr) display = fsr1(low(display), sharpness);
+  if (quality.grain) {
+    const noise = fract(sin(dot(screenUV.add(fract(time)), vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
+    display = vec4(display.rgb.add(noise.mul(P.grain).mul(float(1).sub(luminance(display.rgb).mul(0.6)))), 1);
+  }
+  pipeline.outputNode = display;
+
+  return {
+    pipeline,
+    scenePass,
+    gradeAmount,
+    sharpness,
+    upscale,
+    liveGrade: ctx.liveGrade,
+    volumetricFog: volumetricCtrl,
+    godrays: godraysCtrl,
+    dof: dofControls,
+    chromaticAberration: caStrength,
+    ssgi: ssgiPass,
+    ssr: ssrPass,
+    raytracing,
+    /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
+    ao: aoPass,
+    /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
+    prePass,
+    /** Installs a loaded `.cube` 3D LUT texture live (pass null to revert to hourly LUTs). */
+    setCustomLUT(lutTexture, size = 32) {
+      if (!lutTexture) {
+        customLut.texNode.value = identityLut;
+        customLut.size.value = 8;
+        customLut.mix.value = 0;
+        customLut.activeTexture = null;
+        return;
+      }
+      customLut.texNode.value = lutTexture;
+      customLut.size.value = size;
+      customLut.mix.value = 1;
+      customLut.activeTexture = lutTexture;
+    },
+    render() {
+      // Shared by the colour and shadow passes so a faded plant and its shadow drop out together
+      // (see `fadeMask`). The dither only animates when temporal AA is there to resolve it.
+      camera.updateMatrixWorld();
+      ctx.fade.eye.value.setFromMatrixPosition(camera.matrixWorld);
+      if (useTRAA) ctx.fade.frame.value = (ctx.fade.frame.value + 1) % FADE_FRAMES;
+      if (aoCamera) {
+        camera.matrixWorld.decompose(aoCamera.position, aoCamera.quaternion, aoCamera.scale);
+        aoCamera.fov = camera.fov;
+        aoCamera.aspect = camera.aspect;
+        aoCamera.near = camera.near;
+        aoCamera.far = camera.far;
+        aoCamera.updateProjectionMatrix();
+        aoCamera.updateMatrixWorld();
+        near.value = camera.near;
+        far.value = camera.far;
+      }
+      if (dofControls) {
+        dofControls._near.value = camera.near;
+        dofControls._far.value = camera.far;
+      }
+      if (godraysCtrl && typeof godraysCtrl.update === 'function') {
+        const dir = sky ? sky.sunDir : (sun ? sun.position.clone().normalize() : new THREE.Vector3(0, 1, 0));
+        const col = sky ? sky.uniforms.sunColour.value : (sun ? sun.color : new THREE.Color('#ffffff'));
+        const shown = sky ? sky.uniforms.sunShown.value : 1;
+        godraysCtrl.update(camera, dir, col, shown);
+      }
+      if (mirror) mirror.update();
+      pipeline.render();
+    },
+    dispose() {
+      identityLut.dispose();
+      pipeline.dispose && pipeline.dispose();
+    },
+  };
+}

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://directed-lighting.dev/schemas/look.schema.json",
+  "title": "Directed Lighting Look Preset",
+  "description": "Portable look preset capturing time of day, weather, volumetric/height fog, exposure, bloom, LUT, wind, and live parametric coloration for directed-lighting.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 400
+    },
+    "hour": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 24
+    },
+    "weather": {
+      "type": "string",
+      "enum": ["haze", "light", "clear", "blue"]
+    },
+    "clouds": {
+      "type": "boolean"
+    },
+    "wind": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "windDirection": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 360
+    },
+    "fog": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scale": { "type": "number", "minimum": 0, "maximum": 10 },
+        "noise": { "type": "number", "minimum": 0, "maximum": 1 },
+        "volumetricIntensity": { "type": "number", "minimum": 0, "maximum": 5 }
+      }
+    },
+    "exposure": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 5
+    },
+    "bloomGain": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 5
+    },
+    "gradeIntensity": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "gradeOverride": {
+      "type": ["string", "null"],
+      "enum": ["day", "dusk", "night", null]
+    },
+    "liveGrade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "temperature": { "type": "number", "minimum": -1, "maximum": 1 },
+        "tint": { "type": "number", "minimum": -1, "maximum": 1 },
+        "contrast": { "type": "number", "minimum": 0.25, "maximum": 2.5 },
+        "saturation": { "type": "number", "minimum": 0, "maximum": 3 },
+        "vibrance": { "type": "number", "minimum": -1, "maximum": 1 },
+        "lift": { "type": "number", "minimum": -0.5, "maximum": 0.5 },
+        "gamma": { "type": "number", "minimum": 0.25, "maximum": 2.5 },
+        "gain": { "type": "number", "minimum": 0.25, "maximum": 3 }
+      }
+    }
+  }
+}

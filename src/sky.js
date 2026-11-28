@@ -1,0 +1,375 @@
+// Original procedural WebGPU TSL sky dome (gradient, sun disc & Mie glow, wind-steered FBM clouds,
+// subtle cool indigo galactic mist, phased moon, and 3D procedural depth-sampled starfield via
+// `createStarfield`), exponential height fog with wind-drifting ground banks & sun scatter,
+// cascaded directional sun shadow (`CSMShadowNode`), PMREM environment generator, and GPU dust motes.
+import * as THREE from 'three/webgpu';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
+import {
+  Fn, uniform, vec2, vec3, vec4, float, mix, smoothstep, max, dot, normalize, exp, positionWorld, positionLocal, cameraPosition, time,
+  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If,
+} from 'three/tsl';
+import { WIND } from './wind.js';
+import { defaultContext } from './context.js';
+import { createStarfield, STARFIELD_DEFAULTS } from './starfield.js';
+
+export const ATMOSPHERE = {
+  haze: '#e2a67c',
+  density: 0.0034,
+  falloff: 0.04,
+  sunScatter: 0.75,
+  max: 0.88,
+  skyGain: 1.0,
+  skyTint: [1.04, 0.98, 0.90],
+  clouds: { scale: 0.9, lit: '#ffd3b0', shade: '#7b6b7a', speed: 0.035, change: 0.012 },
+  paleBlue: { top: [0.34, 0.56, 1.0], horizon: [0.7, 0.8, 0.97], haze: [0.72, 0.8, 0.92], tint: 0.85 },
+  // Clean single moon (no Perseus dual-moon / black-hole lore)
+  moons: [
+    { azimuth: 58, elevation: 24, size: 2.6, colour: '#eef0f6' },
+  ],
+  dust: { count: 2600, box: 40, height: 9, size: 0.016, drift: [WIND.toward[0] * 0.55, 0.05, WIND.toward[1] * 0.55], brightness: 1.5, seed: 7 },
+  hazeCards: { count: 26, size: 34, opacity: 0.085, span: 190, offset: [5, -8] },
+  starfield: { ...STARFIELD_DEFAULTS },
+  pole: 35,
+  // Subtle cool indigo-silver celestial nebula band behind the 3D procedural stars
+  nebula: {
+    tilt: 0.58,
+    width: 0.24,
+    intensity: 0.14,
+    tintA: [0.16, 0.24, 0.44],
+    tintB: [0.32, 0.36, 0.58],
+  },
+  envSize: 128,
+  dome: 5000,
+};
+
+export const DEFAULT_LIGHT = {
+  sun: { toward: [-0.45, 0.72, 0.53], colour: '#ffc796', intensity: 5.0 },
+  sky: { top: '#c29a8e', horizon: '#f6cba4', ground: '#b48a64', glow: 1.4, irradiance: 1.6 },
+};
+
+export const PROBES = { cubemapSize: 8, near: 0.2, far: ATMOSPHERE.dome * 1.25, atLightmapLevel: true };
+export const SUN_SHADOW = { margin: 120, bias: -0.0006, normalBias: 0.05, radius: 2.5 };
+
+const lin = (hex) => { const c = new THREE.Color(hex); return vec3(c.r, c.g, c.b); };
+
+function mergeAtmosphere(overrides) {
+  if (!overrides) return ATMOSPHERE;
+  return {
+    ...ATMOSPHERE,
+    ...overrides,
+    clouds: { ...ATMOSPHERE.clouds, ...(overrides.clouds || {}) },
+    paleBlue: { ...ATMOSPHERE.paleBlue, ...(overrides.paleBlue || {}) },
+    dust: { ...ATMOSPHERE.dust, ...(overrides.dust || {}) },
+    hazeCards: { ...ATMOSPHERE.hazeCards, ...(overrides.hazeCards || {}) },
+    starfield: overrides.starfield === null ? null : { ...ATMOSPHERE.starfield, ...(overrides.starfield || {}) },
+    nebula: overrides.nebula === null ? null : { ...ATMOSPHERE.nebula, ...(overrides.nebula || {}) },
+  };
+}
+
+/**
+ * Builds the procedural sky dome, 3D depth-sampled procedural starfield, height fog,
+ * directional sun/moon light (with optional CSM), and PMREM environment generator.
+ */
+export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality = {}, {
+  atmosphere: atmosphereOverrides = null,
+  shadowConfig = SUN_SHADOW,
+  wind = WIND,
+  context: ctx = defaultContext,
+} = {}) {
+  const A = mergeAtmosphere(atmosphereOverrides);
+  const light = {
+    sun: { ...DEFAULT_LIGHT.sun, ...(lightInput && lightInput.sun) },
+    sky: { ...DEFAULT_LIGHT.sky, ...(lightInput && lightInput.sky) },
+  };
+  const sunDir = new THREE.Vector3(...light.sun.toward).normalize();
+  const uSun = uniform(sunDir.clone());
+  const colourOf = (hex) => uniform(new THREE.Color(hex));
+  const u = {
+    density: uniform(A.density),
+    clouds: uniform(quality.clouds !== false ? 1 : 0),
+    gain: uniform(A.skyGain),
+    top: colourOf(light.sky.top),
+    horizon: colourOf(light.sky.horizon),
+    ground: colourOf(light.sky.ground),
+    glow: uniform(light.sky.glow),
+    sunColour: colourOf(light.sun.colour),
+    sunShown: uniform(1),
+    haze: colourOf(A.haze),
+    cloudLight: uniform(1),
+    stars: uniform(0),
+    air: uniform(1),
+    spin: uniform(0),
+    galaxy: uniform(1),
+    cover: uniform(0.46),
+    cloudy: uniform(1),
+    murk: uniform(1),
+    blue: uniform(0),
+    fogScale: uniform(1),
+    fogNoise: uniform(0.4),
+  };
+  const sunColour = u.sunColour;
+
+  const poleRad = THREE.MathUtils.degToRad(A.pole);
+  const pole = new THREE.Vector3(0, Math.sin(poleRad), -Math.cos(poleRad)).normalize();
+  const v3 = (v) => vec3(v.x, v.y, v.z);
+
+  const celestial = Fn(([dir]) => {
+    const k = v3(pole), c = u.spin.cos(), sn = u.spin.sin();
+    return dir.mul(c).add(k.cross(dir).mul(sn)).add(k.mul(k.dot(dir)).mul(float(1).sub(c)));
+  });
+
+  // Subtle deep-space indigo-silver galactic haze band behind our 3D procedural starfield
+  const N = A.nebula;
+  const nebulaBand = N ? Fn(([cel]) => {
+    const ct = Math.cos(N.tilt), st = Math.sin(N.tilt);
+    const lat = cel.y.mul(ct).sub(cel.z.mul(st));
+    const warp = mx_fractal_noise_float(cel.mul(2.8), 3, 2.0, 0.5).mul(0.08);
+    const band = exp(lat.add(warp).div(N.width).pow(2).negate());
+    const wisps = mx_fractal_noise_float(cel.mul(5.5), 4, 2.1, 0.55).mul(0.5).add(0.5);
+    const rift = smoothstep(0.42, 0.62, mx_fractal_noise_float(cel.mul(7.2).add(11.3), 3, 2.0, 0.5).mul(0.5).add(0.5));
+    const col = mix(vec3(...N.tintA), vec3(...N.tintB), wisps);
+    return col.mul(band).mul(wisps.mul(0.8).add(0.25)).mul(float(1).sub(rift.mul(0.55))).mul(N.intensity);
+  }) : null;
+
+  const LUMA = vec3(0.2126, 0.7152, 0.0722), B = A.paleBlue;
+  const day = smoothstep(0.3, 0.8, u.air), blueing = u.blue.mul(day);
+  const toHue = (c, hue) => {
+    const h = vec3(...hue), k = 1 / (hue[0] * 0.2126 + hue[1] * 0.7152 + hue[2] * 0.0722);
+    return mix(c, h.mul(dot(c, LUMA).mul(k)), blueing);
+  };
+
+  const skyColour = Fn(([dir]) => {
+    const up = dir.y;
+    const body = mix(toHue(u.horizon, B.horizon), toHue(u.top, B.top), smoothstep(0.0, 0.55, up).pow(0.7));
+    const below = mix(body, u.ground, float(1).sub(smoothstep(-0.12, 0.0, up)));
+    const toward = max(dot(dir, uSun), 0);
+    const glow = sunColour.mul(toward.pow(6).mul(u.glow.mul(0.55)).add(toward.pow(64).mul(1.4))).mul(u.sunShown);
+    let colour = below.add(glow);
+
+    // Wind-steered multi-octave FBM clouds
+    const C = A.clouds;
+    const cloudWind = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
+    const plane = dir.xz.div(up.max(0.03)).mul(C.scale).sub(cloudWind.mul(time.mul(C.speed)));
+    const n = mx_fractal_noise_float(vec3(plane, time.mul(C.change)), 4, 2.0, 0.55).mul(0.5).add(0.5);
+    const cover = smoothstep(float(1).sub(u.cover), float(1.28).sub(u.cover), n).mul(smoothstep(0.02, 0.22, up)).mul(u.clouds).mul(u.cloudy);
+    const cloud = mix(lin(C.shade), lin(C.lit).mul(1.25), smoothstep(-0.1, 0.9, toward).mul(0.75).add(n.mul(0.25))).mul(u.cloudLight);
+    colour = mix(colour, cloud, cover.mul(0.8));
+
+    // Crisp sun disc
+    colour = colour.add(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, uSun)).mul(22)).mul(u.sunShown).mul(smoothstep(-0.02, 0.02, up)));
+
+    // Subtle deep-space nebula band at night (behind our 3D procedural starfield)
+    if (nebulaBand) {
+      const night = u.stars.mul(smoothstep(0.02, 0.18, up)).mul(float(1).sub(cover)).mul(u.galaxy);
+      const neb = vec3(0).toVar();
+      If(night.greaterThan(0.001), () => { neb.assign(nebulaBand(celestial(dir)).mul(night)); });
+      colour = colour.add(neb);
+    }
+
+    // Phased moon disc with subtle surface maria
+    for (const m of A.moons || []) {
+      const a = THREE.MathUtils.degToRad(m.azimuth), e = THREE.MathUtils.degToRad(m.elevation);
+      const md = vec3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e));
+      const cosR = Math.cos(THREE.MathUtils.degToRad(m.size / 2));
+      const d = dot(dir, md);
+      const disc = smoothstep(cosR, cosR + (1 - cosR) * 0.14, d);
+      const side = dot(normalize(dir.sub(md)), normalize(uSun.sub(md))).mul(0.5).add(0.5);
+      const mottled = mx_fractal_noise_float(dir.mul(240 / m.size), 3, 2.0, 0.5).mul(0.14).add(0.88);
+      colour = mix(colour, lin(m.colour).mul(mottled).mul(0.9), disc.mul(smoothstep(0.18, 0.78, side)).mul(0.92).mul(float(1).sub(cover)));
+    }
+    return colour.mul(mix(vec3(...A.skyTint), vec3(1, 1, 1), blueing.mul(B.tint))).mul(u.gain);
+  });
+
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(A.dome, 48, 24),
+    new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false }),
+  );
+  dome.material.colorNode = vec4(skyColour(normalize(positionLocal)), 1);
+  dome.frustumCulled = false;
+  dome.renderOrder = 1000;
+  dome.name = 'sky';
+  scene.add(dome);
+
+  // 3D depth-sampled procedural starfield mounted in the scene, synced to sky's live night & spin uniforms
+  const starfield = A.starfield ? createStarfield(scene, {
+    ...A.starfield,
+    visibilityUniform: u.stars,
+    spinUniform: u.spin,
+    pole,
+  }) : null;
+
+  const fogFactor = Fn(([at, eye]) => {
+    const ray = at.sub(eye), dist = ray.length(), dy = ray.y.div(dist.max(0.001));
+    const b = float(A.falloff);
+    const slope = select(dy.greaterThanEqual(0), dy.max(0.0005), dy.min(-0.0005));
+    const amount = u.density.mul(u.murk).mul(u.fogScale).div(b).mul(exp(eye.y.mul(b).negate())).mul(float(1).sub(exp(dist.mul(slope).mul(b).negate()))).div(slope);
+    const midPt = eye.add(ray.mul(0.45));
+    const wDir = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
+    const windDrift = vec3(wDir.x.mul(0.45), 0.02, wDir.y.mul(0.45)).mul(time);
+    const bank = mx_fractal_noise_float(midPt.mul(0.045).sub(windDrift), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const lowBand = float(1).sub(smoothstep(1.0, 14.0, midPt.y));
+    const modulated = amount.mul(mix(float(1), bank.mul(1.35).add(0.35), u.fogNoise.mul(lowBand)));
+    return float(1).sub(exp(modulated.negate())).clamp(0, A.max);
+  });
+  const fogColour = Fn(([at, eye]) => {
+    const dir = normalize(at.sub(eye));
+    const toward = max(dot(dir, uSun), 0).pow(5).mul(A.sunScatter);
+    return mix(toHue(u.haze, B.haze), sunColour.mul(1.15).mul(u.sunShown), toward).mul(u.gain);
+  });
+  scene.fogNode = quality.fog !== false ? fog(fogColour(positionWorld, cameraPosition), fogFactor(positionWorld, cameraPosition)) : null;
+
+  const shadowMap = quality.shadowMap || 2048;
+  const reach = quality.shadowReach || 120;
+  const sun = new THREE.DirectionalLight(light.sun.colour, light.sun.intensity);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(shadowMap, shadowMap);
+  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 420 });
+  sun.shadow.bias = shadowConfig.bias;
+  sun.shadow.normalBias = shadowConfig.normalBias;
+  sun.shadow.radius = shadowConfig.radius;
+  scene.add(sun, sun.target);
+
+  if ((quality.cascades || 1) > 1) {
+    const near = quality.shadowSplit;
+    const csm = new CSMShadowNode(sun, {
+      cascades: quality.cascades,
+      maxFar: quality.shadowFar || reach,
+      lightMargin: shadowConfig.margin,
+      mode: near ? 'custom' : 'practical',
+      customSplitsCallback: (n, nearPlane, far, breaks) => {
+        for (let i = 1; i < n; i++) breaks.push(Math.min(0.9, (near * (far / near) ** ((i - 1) / Math.max(1, n - 1))) / far));
+        breaks.push(1);
+      },
+    });
+    csm.fade = true;
+    sun.shadow.shadowNode = csm;
+  }
+
+  function follow(target) {
+    const snap = (reach * 2) / shadowMap * 4;
+    const x = Math.round(target.x / snap) * snap, z = Math.round(target.z / snap) * snap;
+    sun.target.position.set(x, 0, z);
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, 200);
+    sun.target.updateMatrixWorld();
+    dome.position.copy(target);
+    if (starfield) starfield.follow(target);
+  }
+  follow(new THREE.Vector3());
+
+  let env = null;
+  function environment(refresh = false) {
+    if (env && !refresh) return env.target.texture;
+    if (!env) {
+      const skyScene = new THREE.Scene();
+      skyScene.add(new THREE.Mesh(dome.geometry, dome.material));
+      env = { scene: skyScene, pmrem: new THREE.PMREMGenerator(renderer), target: null };
+    }
+    const galaxy = u.galaxy.value;
+    u.galaxy.value = 0;
+    env.target = env.pmrem.fromScene(env.scene, 0, 1, A.dome * 1.2, { size: A.envSize, renderTarget: env.target });
+    u.galaxy.value = galaxy;
+    return env.target.texture;
+  }
+
+  function setLight(toward, colour, intensity) {
+    sunDir.copy(toward).normalize();
+    uSun.value.copy(sunDir);
+    sun.color.copy(colour);
+    sun.intensity = intensity;
+  }
+
+  function dispose() {
+    dome.geometry.dispose();
+    dome.material.dispose();
+    if (starfield) starfield.dispose();
+    if (env) {
+      if (env.target) env.target.dispose();
+      env.pmrem.dispose();
+    }
+  }
+
+  return {
+    dome, starfield, sun, sunDir, sunUniform: uSun, follow, environment, setLight, dispose,
+    uniforms: u, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
+  };
+}
+
+/** GPU-instanced airborne dust motes + low atmospheric haze cards driven by the sky's live uniforms. */
+export function createDust(scene, quality = {}, sky, { atmosphere = null, context: _ctx = defaultContext } = {}) {
+  const A = atmosphere || (sky && sky.atmosphere) || ATMOSPHERE;
+  const u = sky.uniforms;
+  const dustScale = quality.dust ?? 1;
+  const D = A.dust, count = Math.round(D.count * dustScale);
+  const group = new THREE.Group();
+  group.name = 'dust';
+
+  if (count > 0) {
+    const seeds = new Float32Array(count * 4);
+    let s = D.seed >>> 0;
+    const random = () => {
+      s = (s + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let i = 0; i < count * 4; i++) seeds[i] = random();
+    const material = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    const seed = instancedBufferAttribute(new THREE.InstancedBufferAttribute(seeds, 4));
+    const drift = vec3(...D.drift).mul(time).add(vec3(
+      sin(time.mul(0.31).add(seed.w.mul(40))),
+      sin(time.mul(0.23).add(seed.x.mul(40))),
+      sin(time.mul(0.27).add(seed.y.mul(40))),
+    ).mul(0.6));
+    const cell = vec3(D.box, D.height, D.box);
+    const local = fract(seed.xyz.add(drift.div(cell)).sub(cameraPosition.div(cell))).sub(0.5).mul(cell);
+    const at = vec3(cameraPosition.x.add(local.x), local.y.add(D.height * 0.5).add(0.2), cameraPosition.z.add(local.z));
+    material.positionNode = at;
+    material.scaleNode = float(D.size).mul(seed.w.mul(1.6).add(0.5));
+    const sunColour = u.sunColour.mul(u.sunShown).mul(u.air);
+    const d = uv().sub(0.5).length();
+    const near = smoothstep(0.6, 3.5, at.sub(cameraPosition).length());
+    const edge = float(1).sub(smoothstep(D.box * 0.36, D.box * 0.5, local.xz.length()));
+    const toward = max(dot(normalize(at.sub(cameraPosition)), sky.sunUniform), 0).pow(2).mul(0.85).add(0.15);
+    material.colorNode = vec4(sunColour.mul(D.brightness), smoothstep(0.5, 0.05, d).mul(near).mul(edge).mul(toward).mul(seed.w.mul(0.5).add(0.15)));
+    const motes = new THREE.Sprite(material);
+    motes.count = count;
+    motes.frustumCulled = false;
+    motes.renderOrder = 20;
+    group.add(motes);
+  }
+
+  const H = A.hazeCards, cards = Math.round(H.count * dustScale);
+  if (cards > 0) {
+    const geometry = new THREE.PlaneGeometry(H.size, H.size * 0.3);
+    const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    const c = uv().sub(0.5);
+    const soft = smoothstep(0.5, 0.0, abs(c.x)).mul(smoothstep(0.5, 0.1, abs(c.y)));
+    const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const near = smoothstep(4, 16, positionWorld.sub(cameraPosition).length());
+    material.colorNode = vec4(u.haze.mul(1.25).mul(u.air), soft.mul(n).mul(near).mul(H.opacity).mul(u.murk));
+    const mesh = new THREE.InstancedMesh(geometry, material, cards);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1);
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const span = H.span ?? 190;
+    const [ox, oz] = H.offset || [0, 0];
+    for (let i = 0; i < cards; i++) {
+      p.set((rnd() - 0.5) * span + ox, 1.2 + rnd() * 3.5, (rnd() - 0.5) * span + oz);
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * Math.PI);
+      mesh.setMatrixAt(i, m.compose(p, q, s));
+    }
+    mesh.renderOrder = 19;
+    mesh.frustumCulled = false;
+    group.add(mesh);
+  }
+
+  scene.add(group);
+  group.dispose = () => {
+    group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+    scene.remove(group);
+  };
+  return group;
+}

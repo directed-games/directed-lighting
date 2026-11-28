@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+`directed-lighting` is a standalone WebGPU lighting / atmosphere / post-processing / TSL shader library for Three.js **r187** (`three@0.187.x`). It is plain ES-module JavaScript shipped as source: `package.json` `exports` point directly at `src/*.js`, there is no library build step, and `types/index.d.ts` is hand-maintained.
+
+## Commands
+
+```sh
+npm test                                  # vitest run (unit tests in tests/lighting.test.js, no GPU)
+npx vitest run -t "builds a 3D grading"   # single unit test by name substring
+npx vitest                                # watch mode
+npm run test:render                       # render smoke test: every scene in headless Chrome + WebGPU
+node --test --test-name-pattern="fog-monolith" tests/render/   # single render case
+npm run dev                               # demo at http://127.0.0.1:8785/ (Vite root is demo/)
+npm run build:demo                        # demo -> dist-demo/ (gitignored)
+```
+
+There is no linter, formatter, or type-check script.
+
+### What the tests do and don't cover
+
+The unit tests run in Node with no GPU. They build TSL node graphs, materials, pools, and LUTs and assert on structure and uniform values, but **nothing is ever rendered**. `createPost` can be built there with a stub renderer (`{ contextNode: null }`), so pipeline structure is unit-testable.
+
+Shader compile failures and WebGPU validation errors only show up in `npm run test:render` (`tests/render/scenes.test.mjs`, `node:test` + `playwright-core` driving the installed Google Chrome). It starts its own Vite server, loads each scene and preset, and fails on any console error, uncaught exception, failed request, or three.js "deprecated" / "has been removed" warning. `meanLuma(page)` in that file reads the presented frame back for coarse brightness assertions. Run it after any change to shaders, materials, lights, or the post pipeline, and add a case when adding a scene or a pipeline branch. It checks for errors, not for correct pixels; look at the demo for that.
+
+Two tests act as structural guards:
+- *self-containment* scans every `.js`/`.html` under the repo (except `node_modules`, `dist-demo`) and fails on any relative import that resolves outside the package root.
+- *demo showcase registry* builds and ticks every scene in `demo/scenes/index.js` against a fake `sky`, and hard-codes `SCENES.length === 5`, the first scene id (`fog-monolith`), at least 4 cameras per scene, and non-empty `depthMeshes` and `volumetricScene`.
+
+### Checking visuals in the demo
+
+- `?still=1` freezes the TSL `time` node for repeatable captures; `?scene=<id>`, `?time=<hour>`, `?weather=<name>`, `?quality=low|medium|high|ultra`, `?pt` (path tracer) select state.
+- `?g.<key>=<optionId>` overrides one row of the `SETTINGS` table, where `optionId` is the slugged option label (`?g.ssgi=half-resolution`). Also `?scale=`, `?fsr=0`, `?rcas=1`, `?sharp=`, `?tone=`, `?res=`, `?day=<minutes per cycle>`.
+- `window.__directedLighting` exposes `ctx`, `renderer`, `scene`, `sky`, `daylight`, `weather`, `post`, `mirror`, `ui`, and `audit()`, which returns a JSON snapshot of renderer, lights, shadow, post, and last-frame draw-call state.
+
+## Architecture
+
+### Shared uniform context (`src/context.js`)
+
+`createLightingContext()` returns a bag of TSL `uniform()` nodes (`bakedLight`, `surface`, `hourly`, `mip`, `wind`, `sun`, `fade`, `probeTint`, `liveGrade`). Every factory takes an optional `context` and falls back to the module-level `defaultContext`. Modules communicate by writing and reading these uniforms rather than calling each other, which is what lets time of day, weather, grading, and wind change with no shader recompiles.
+
+When adding a function that reads or writes shared state, accept `{ context: ctx = defaultContext }` and thread it through; a call that silently uses `defaultContext` breaks multi-context apps (the *context isolation* test covers this). The demo always passes an explicit `ctx`.
+
+### Module conventions
+
+- Each module exports an UPPERCASE defaults table (`POST`, `DAY`, `ATMOSPHERE`, `WEATHER`, `REFLECT`, `VOLUMETRICS`, ...) plus `create*` factories that take a `config` override merged over it, and return a plain controller object (`update`/`render`/`dispose`, live uniforms).
+- Import only from `three/webgpu`, `three/tsl`, and `three/addons/...`, never bare `three`.
+- Option keys are mostly British `colour`; a few APIs that mirror Three.js names use `color` (`scatterColor`, `attenuationColor`, `createColorGradeUniforms`). Check the existing signature before adding an option.
+- A new public export needs four edits: the module, `src/index.js`, `types/index.d.ts`, and (for a new file) a subpath in `package.json` `exports`. Shader exports also go through `src/shaders/index.js`.
+- Light counts are fixed at creation: point lights (`lamps.js`) and spot lights (`areaLights.js`) are pools whose controllers fade the nearest sources in and out, because adding or removing a light at runtime forces shader recompiles.
+
+### Quality object
+
+`QUALITY_PRESETS` (`src/quality.js`) is the single feature-gating input. `withSettings(preset, query)` applies `?g.*` overrides and returns `{ quality, changed }`; that `quality` object is then passed to `createSky`, `createPost`, `createReflection`, `createDust`, and the material factories. Feature values are `false` or a config object (`ao: { scale, samples, ... }`), so code tests truthiness then reads fields. `SETTINGS` is the declarative table behind both the URL overrides and the F2 panel in `controls.js`; a new toggle needs a preset value in each preset and a `SETTINGS` row.
+
+Pipeline-shape settings are applied by rewriting the URL and reloading. Only uniform-backed values (grading, exposure, bloom gain, sharpness, hour, weather, wind) change live.
+
+### Frame composition (`demo/main.js` is the reference wiring)
+
+Order matters: `createRenderer` → `createSky` (dome drawn after other opaques at `renderOrder` 1000, fog node, sun `DirectionalLight` with optional CSM, PMREM env) → scene build → `mergeStillShadows` / `mergeStillDepth` → `createReflection` → `createPost` → `createDaylight` → `createWeather` → `createWarmup`.
+
+Per frame: `daylight.update(dt)` → `weather.update(hour)` → `sky.follow(target)` → scene `update` → `contact.commit()` → `post.render()` → `warmup.step()`.
+
+`createDaylight` is the main writer of the context: it interpolates `DAY.keys` and pushes sky colours, sun/moon direction, fog density, exposure, baked-light scale, probe tint, hourly LUT weights, and bloom. It captures `renderer.toneMappingExposure` as its base, so it must be created after `createPost`, which sets that value. It owns exposure from then on: apply extra gains through `daylight.setExposure()` (manual) or `daylight.setAdaptation()` (per-frame auto-exposure), never by multiplying `renderer.toneMappingExposure`, which compounds every frame.
+
+### Post pipeline (`src/post.js`)
+
+`createPost` builds one `THREE.RenderPipeline` node graph, fixed at creation from `quality`. The stage order is documented in the file header. Points that are easy to break:
+
+- MRT attachments on the scene pass are added conditionally (`velocity`, `reflect`, `normal`, `diffuseColor`, `metalrough`); a stage that needs a new G-buffer channel must add it to that `mrt({...})` block.
+- GTAO and contact shadows run on a separate **depth/normal prepass scene** (the `occlusion` option, built by `mergeStillDepth`), not the main scene, and are injected back through `scenePass.contextNode`. Geometry missing from that scene gets no AO. GTAO is skipped when SSGI is on (SSGI has its own occlusion term); the prepass stays if contact shadows need it.
+- `SSRNode` returns reflected radiance with the ray **hit distance** in alpha, not an opacity; it is added to the colour, never used as a blend factor. Its colour input must be a texture node (`convertToTexture`).
+- `post.render()` writes `ctx.fade.eye` (camera world position) and, under TRAA only, advances `ctx.fade.frame`; `fadeMask` in `shaders/foliage.js` depends on both.
+- The scene pass can write six half-float targets (48 bytes per sample). `createRenderer` raises `maxColorAttachmentBytesPerSample` to 64 for this; WebGPU's default is 32.
+- Everything before the upscale runs at `upscale.scale`; nodes are wrapped with `rtt(..., { resolutionScale })` and `applyMipBias` installs a global `log2(scale)` texture bias. Custom TSL texture reads should apply `.bias(ctx.mip.bias)`.
+- `displayOf()` (tone map → blended hourly 3D LUTs → custom `.cube` LUT → live grade → vignette) is shared with `pathtraced.js` so both renderers grade identically. Change coloration there, not in one renderer.
+
+### Per-material side channels (`userData`)
+
+Node materials opt into secondary renderers through `material.userData`:
+
+- `userData.reflect` — a vec4 node from `groundReflect()`, written to the `reflect` MRT target to mask and weight the planar reflection (`reflect.js`).
+- `userData.trace` — a plain descriptor (`{ map, normalMap, color, emissive, roughness, ... }`) that `pathtraced.js` uses as a stand-in, since the path tracer cannot evaluate TSL node materials. `false` excludes the mesh. Every material factory in `src/shaders/` sets one; new factories should too.
+
+`lightSets = { still, dynamic, far }` is the convention for passing `lights([...])` nodes into material factories: `still` for baked-hybrid surfaces (`applyBakedLight`), `dynamic` for fully live materials, `far` for distant geometry (`applyFarLight`).
+
+Shadow proxies from `mergeStillShadows` / `mergeInstanceShadows` live on layer `SHADOW_ONLY` (3), visible only to shadow cameras. Merging turns `castShadow` off on the originals, so every shadow-casting light must see that layer: the merge enables it on the sun and on shadow-casting lights already under `root`, `createSpotLightPool` enables it at creation, and any other light added later needs `enableShadowLayer(light)`.
+
+### Sampler budget
+
+WebGPU allows 16 samplers per shader stage, the adapter does not offer more, and three.js r187 gives every filterable texture its own sampler (the 48 sampled-texture limit `createRenderer` requests does not help). A lit material already spends: its own maps, the DFG lookup (1), the environment map (1), one per sun cascade, one per shadow-casting spot, one per spot cookie, and two for LTC area lights. A two-layer `createLayeredSurfaceMaterial` under two cascades, two shadowed spots with a cookie, and an area light sits at exactly 16. Textures with nearest filtering are read with `textureLoad` and cost no sampler, which is why the packed AO/contact texture in `post.js` is nearest-filtered. Do not add a sampled texture to `scene.fogNode` or to the AO context: it would land in every material.
+
+### Coupling to Three.js r187 internals
+
+The peer dependency is pinned to `0.187.x` because several pieces reach into private API. Re-verify these on any Three.js upgrade:
+
+- `probeTint.js` wraps `LightProbeGrid.prototype._lightNode.prototype.setup` and reads `_intensity` (installed as an import side effect).
+- The TRAA sub-native fix in `post.js` overrides `setViewOffset` / `updateBefore` and touches `_historyRenderTarget` and `_previousDepthNode`.
+- `volumetrics.js` wraps `GodraysNode`, which cannot be used with a CSM sun; `createPost` falls back to screen-space shafts when `sun.shadow.shadowNode` is set.
+
+`three-gpu-pathtracer` and `three-mesh-bvh` are optional peers, loaded only through the dynamic `import()` inside `createPathTraced`. Keep that import dynamic.
+
+### Demo scenes (`demo/scenes/`)
+
+Each scene module exports a `*_META` object (`id`, `name`, `tagline`, `defaultHour`, `defaultWeather`, `cameras`) and a `build({ scene, volumetricScene, sky, env, quality, ctx })` function, registered in `demo/scenes/index.js`. `build` returns the contract `main.js` consumes: `stillMeshes`, `depthMeshes`, `glowingMeshes`, `mirrorMoving`, `mirrorLamps`, `mirrorSpots`, `mirrorPlane`, `volumes`, `onAreaLightToggle`, `onSpotLightToggle`, and `update(t, dt, camera, contactGroup)`.
+
+All demo textures and geometry are procedural (`demo/textures.js`, `demo/tree.js`); there are no asset files.
+
+`courtyard.js` and `observatory.js` exist but are not registered in `index.js` and are not referenced anywhere else.

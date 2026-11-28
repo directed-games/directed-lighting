@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Directed Lighting — WebGPU Showcase</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body, #viewport { width: 100%; height: 100%; overflow: hidden; background: #0a090d; color: #ece6dd; font: 13px/1.4 system-ui, -apple-system, sans-serif; }
+
+      /* Photo mode cleanly hides all HUD chrome (H key) */
+      body.photo-mode #scene-bar,
+      body.photo-mode #action-dock,
+      body.photo-mode #dl-gear,
+      body.photo-mode #dl-panel,
+      body.photo-mode #status { opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+
+      /* Quick Directed Lighting loading splash */
+      #dl-loader {
+        position: fixed; inset: 0; z-index: 100;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+        background: radial-gradient(circle at 50% 42%, #24181e 0%, #0d0a0f 70%);
+        transition: opacity 0.35s ease, visibility 0.35s ease;
+      }
+      #dl-loader.done { opacity: 0; visibility: hidden; pointer-events: none; }
+      #dl-loader .badge {
+        width: 46px; height: 46px; border-radius: 12px;
+        background: linear-gradient(135deg, #f4b67c 0%, #d96b38 100%);
+        box-shadow: 0 0 36px rgba(233, 138, 92, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.45);
+        display: grid; place-items: center; color: #1a1014; font-weight: 800; font-size: 20px; letter-spacing: -0.04em;
+      }
+      #dl-loader h1 {
+        font: 700 22px/1.15 system-ui, -apple-system, sans-serif;
+        letter-spacing: 0.16em; text-transform: uppercase; color: #f6e4d2;
+      }
+      #dl-loader .sub { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #b99984; }
+      #dl-loader .bar {
+        width: min(260px, 70vw); height: 3px; border-radius: 99px; overflow: hidden;
+        background: rgba(243, 220, 200, 0.14);
+      }
+      #dl-loader .fill {
+        width: 18%; height: 100%; border-radius: 99px;
+        background: linear-gradient(90deg, #e98a5c, #ffd39b);
+        transition: width 0.25s ease;
+      }
+      #dl-loader .step { font-size: 12px; color: #d8beaa; min-height: 18px; }
+
+      #scene-bar {
+        position: fixed; top: 12px; left: 14px; z-index: 25;
+        display: flex; flex-direction: column; gap: 6px; max-width: calc(100vw - 140px);
+        transition: opacity 0.2s ease;
+      }
+      #scene-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      #scene-tabs {
+        display: flex; flex-wrap: wrap; gap: 5px; padding: 5px;
+        background: #1d1217e6; border: 1px solid #f3dcc844; border-radius: 9px;
+        backdrop-filter: blur(10px); box-shadow: 0 6px 20px #0008;
+      }
+      #scene-tabs button {
+        background: transparent; color: #d8c7b8; border: 1px solid transparent;
+        border-radius: 6px; padding: 5px 10px; font: 600 12px system-ui, sans-serif;
+        cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s;
+      }
+      #scene-tabs button:hover { background: #342129; color: #fff0e2; }
+      #scene-tabs button.active { background: #e98a5c; color: #1d1217; border-color: #f6c2a2; }
+      #scene-tabs button .num { opacity: 0.6; margin-right: 4px; font-variant-numeric: tabular-nums; }
+
+      #glb-bar {
+        display: flex; gap: 5px; padding: 5px;
+        background: #1d1217e6; border: 1px solid #f3dcc844; border-radius: 9px;
+        backdrop-filter: blur(10px); box-shadow: 0 6px 20px #0008;
+      }
+      #glb-bar[hidden] { display: none; }
+      #glb-bar button {
+        background: #e98a5c; color: #1d1217; border: 0; border-radius: 6px;
+        padding: 5px 10px; font: 600 12px system-ui, sans-serif; cursor: pointer;
+      }
+      #glb-bar button.quiet { background: #342129; color: #f3dcc8; border: 1px solid #f3dcc833; }
+      #glb-bar button:disabled { opacity: 0.45; cursor: default; }
+
+      #scene-caption {
+        padding: 5px 10px; font-size: 11px; color: #d9c4b2; width: fit-content;
+        background: #1d1217cc; border: 1px solid #f3dcc826; border-radius: 7px;
+        backdrop-filter: blur(8px);
+      }
+
+      /* Compact bottom showcase action dock */
+      #action-dock {
+        position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 25;
+        display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 5px 7px;
+        background: #1d1217e8; border: 1px solid #f3dcc83d; border-radius: 11px;
+        backdrop-filter: blur(10px); box-shadow: 0 8px 26px #0009;
+        transition: opacity 0.2s ease;
+      }
+      #action-dock button {
+        background: #2f1e26; color: #f3dcc8; border: 1px solid #f3dcc828; border-radius: 7px;
+        padding: 6px 10px; font: 600 12px system-ui, sans-serif; cursor: pointer;
+        transition: background 0.15s, color 0.15s, border-color 0.15s;
+      }
+      #action-dock button:hover { background: #422b35; }
+      #action-dock button.active { background: #e98a5c; color: #1d1217; border-color: #f6c2a2; }
+      #action-dock .sep { width: 1px; height: 20px; background: #f3dcc822; margin: 0 2px; }
+      #action-dock .hint { font-size: 11px; color: #b99984; padding: 0 6px; user-select: none; white-space: nowrap; }
+
+      /* On-canvas draggable Real-Time <-> Path-Traced split-screen wipe handle */
+      #pt-wipe {
+        position: fixed; inset: 0; z-index: 22; pointer-events: none;
+      }
+      #pt-wipe[hidden] { display: none; }
+      #pt-wipe .line {
+        position: absolute; top: 0; bottom: 0; width: 2px; left: 50%; transform: translateX(-1px);
+        background: linear-gradient(180deg, rgba(246, 178, 122, 0.35), rgba(246, 178, 122, 0.95), rgba(246, 178, 122, 0.35));
+        box-shadow: 0 0 12px rgba(233, 138, 92, 0.65);
+      }
+      #pt-wipe .handle {
+        position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+        width: 38px; height: 38px; border-radius: 999px; pointer-events: auto; cursor: ew-resize;
+        display: grid; place-items: center; font: 700 16px system-ui, sans-serif;
+        color: #1d1217; background: #f4b67c; border: 2px solid #fff3e4;
+        box-shadow: 0 4px 18px #000a; user-select: none; touch-action: none;
+      }
+      #pt-wipe .tag {
+        position: absolute; top: 74px; padding: 4px 9px; border-radius: 6px;
+        font: 700 10px/1.2 system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase;
+        background: rgba(20, 12, 16, 0.78); border: 1px solid rgba(243, 220, 200, 0.3); color: #f6e2ce;
+        backdrop-filter: blur(8px);
+      }
+      #pt-wipe .tag.left { left: 16px; }
+      #pt-wipe .tag.right { right: 16px; }
+
+      /* Live Shift+Drag sun scrub pill */
+      #sun-pill {
+        position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 40;
+        padding: 6px 13px; border-radius: 999px; font: 600 12px ui-monospace, Consolas, monospace;
+        color: #fff2e0; background: #261820eb; border: 1px solid #f4b67c88;
+        box-shadow: 0 6px 20px #0009; pointer-events: none; opacity: 0; transition: opacity 0.15s ease;
+      }
+      #sun-pill.active { opacity: 1; }
+
+      #glb-drop {
+        position: fixed; inset: 16px; z-index: 60; pointer-events: none;
+        display: grid; place-items: center;
+        border: 2px dashed #e98a5c; border-radius: 16px;
+        background: rgba(24, 15, 20, 0.76); backdrop-filter: blur(6px);
+        color: #f8e2cc; font: 600 18px system-ui, sans-serif; letter-spacing: 0.04em;
+        opacity: 0; transition: opacity 0.15s ease;
+      }
+      #glb-drop.active { opacity: 1; }
+      #status {
+        position: fixed; left: 14px; bottom: 14px; z-index: 25; padding: 7px 12px;
+        background: rgba(18, 12, 16, 0.82); border: 1px solid rgba(243, 220, 200, 0.18);
+        border-radius: 8px; backdrop-filter: blur(8px); pointer-events: none; font-variant-numeric: tabular-nums;
+      }
+      #status:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="dl-loader">
+      <div class="badge">DL</div>
+      <h1>Directed Lighting</h1>
+      <div class="sub">WebGPU · Volumetrics · Ray Tracing</div>
+      <div class="bar"><div class="fill" id="dl-loader-fill"></div></div>
+      <div class="step" id="dl-loader-step">Initializing WebGPU…</div>
+    </div>
+    <div id="viewport"></div>
+    <div id="pt-wipe" hidden>
+      <div class="line" id="pt-wipe-line"></div>
+      <div class="handle" id="pt-wipe-handle" title="Drag to compare Real-Time WebGPU vs Path-Traced">⇄</div>
+      <div class="tag left" id="pt-tag-left">Real-Time WebGPU</div>
+      <div class="tag right" id="pt-tag-right">Path-Traced</div>
+    </div>
+    <div id="sun-pill">☀ Sun</div>
+    <div id="glb-drop">Drop .glb / .gltf model or .hdr / .exr skybox</div>
+    <div id="scene-bar">
+      <div id="scene-row">
+        <div id="scene-tabs"></div>
+        <div id="glb-bar" hidden>
+          <button type="button" id="glb-load-btn">Load .glb</button>
+          <button type="button" id="glb-clear-btn" class="quiet" disabled>Clear</button>
+          <button type="button" id="hdr-reset-btn" class="quiet" hidden>Reset HDRI</button>
+          <input type="file" id="glb-file-input" accept=".glb,.gltf,.hdr,.exr" hidden />
+        </div>
+      </div>
+      <div id="scene-caption"></div>
+    </div>
+    <div id="action-dock">
+      <button type="button" id="btn-tour" title="Cinematic camera & time-of-day tour (P)">▶ Tour</button>
+      <button type="button" id="btn-storm" title="Toggle live rainstorm, wetness, puddle ripples & lightning">⛈ Storm</button>
+      <button type="button" id="btn-lightning" hidden title="Trigger lightning bolt">⚡ Flash</button>
+      <button type="button" id="btn-torch" title="Toggle handheld flashlight (L)">🔦 Torch</button>
+      <button type="button" id="btn-photo" title="Capture lossless PNG screenshot">📷 Snap</button>
+      <span class="sep"></span>
+      <span class="hint">Shift+Drag: Spin Sun · H: Photo Mode</span>
+    </div>
+    <div id="status"></div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
