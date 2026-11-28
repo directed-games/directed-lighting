@@ -7,10 +7,11 @@ import { createSpotLightPool, createSpotLightController } from './areaLights.js'
 
 const nameOf = (light) => `${(light && light.type) || typeof light} "${(light && (light.name || light.uuid)) || String(light)}"`;
 
-/** True when `light` and every ancestor are visible. */
-function shown(light) {
-  for (let o = light; o; o = o.parent) if (!o.visible) return false;
-  return true;
+/** True when `light` and every ancestor are visible and its top ancestor is `scene` (not removed). */
+function shown(light, scene) {
+  let o = light;
+  for (; o.parent; o = o.parent) if (!o.visible) return false;
+  return o === scene && o.visible;
 }
 
 /**
@@ -20,7 +21,10 @@ function shown(light) {
  * `enabled()`: false while the rig shows the game's own look; lights adopted then wait for reapply.
  * `skips`: array that every skip is pushed onto, cumulatively.
  *
- * While adopted, `light.intensity` reads 0: game writes land in `light.userData.directedLighting.intensity`.
+ * While adopted, `light.intensity` reads 0 (so do clone() and toJSON()): game writes land in
+ * `light.userData.directedLighting.intensity`. Shadowed spots get the castShadow slots first; a light removed
+ * from `scene` goes dark. A spot with a `map` recompiles shaders on adoption and on slot switches between
+ * textured and untextured spots (three's light set hash includes the map), so it warns once per such light.
  */
 export function createLightAdopter({ scene, ledger, caps, enabled = () => true, skips = [], context } = {}) {
   const point = createLampPools(scene, { point: caps.point }).point;
@@ -31,6 +35,7 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
   // light -> { kind, source, entry }
   const adopted = new Map();
   let warnedShadow = false;
+  const warnedMap = new WeakSet();
 
   const makeEntry = (light, state) => ({
     target: light,
@@ -74,7 +79,9 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
       get colour() { return light.color; },
       get strength() { return state.applied ? light.userData.directedLighting.intensity : 0; },
       get reach() { return light.distance; },
-      gain: () => (state.applied && !state.released && shown(light) ? 1 : 0),
+      // The light's own castShadow from before adoption: shadowed spots get the castShadow pool slots.
+      get shadow() { return !!state.castShadow; },
+      gain: () => (state.applied && !state.released && shown(light, scene) ? 1 : 0),
     };
     if (kind === 'spot') {
       Object.defineProperties(source, {
@@ -99,6 +106,7 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
         skips.push({ light, reason });
       };
       let shadowed = null;
+      const textured = [];
       for (const light of lights) {
         if (adopted.has(light)) continue;
         const kind = light && light.isSpotLight ? 'spot' : (light && light.isPointLight ? 'point' : null);
@@ -106,6 +114,7 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
         const capacity = kind === 'point' ? point.length : spot.length;
         if (sources[kind].length >= capacity) { skip(light, 'pool full'); full[kind]++; continue; }
         if (light.castShadow && !shadowed) shadowed = light;
+        if (kind === 'spot' && light.map && !warnedMap.has(light)) { warnedMap.add(light); textured.push(light); }
         const state = { applied: false, released: false };
         const entry = makeEntry(light, state);
         const source = makeSource(light, kind, state);
@@ -126,7 +135,10 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
       }
       if (shadowed && !warnedShadow) {
         warnedShadow = true;
-        console.warn(`directed-lighting: adoptLights turned castShadow off on ${nameOf(shadowed)}, which causes a one-time shader recompile. Cause: an adopted light is drawn by the kit's pools, and only the first pools.spotShadows spot slots cast shadows. Fix: set castShadow = false on lights before adopting them (or adopt before the first render), and raise pools.spotShadows for shadowed spots.`);
+        console.warn(`directed-lighting: adoptLights turned castShadow off on ${nameOf(shadowed)}, which causes a one-time shader recompile, and adopted point lights lose their shadows. Cause: an adopted light is drawn by the kit's pools; the point pool casts no shadows and only the first pools.spotShadows spot slots do. Fix: keep shadowed point lights unadopted, set castShadow = false on lights before adopting them (or adopt before the first render), and raise pools.spotShadows for shadowed spots.`);
+      }
+      for (const light of textured) {
+        console.warn(`directed-lighting: adoptLights took ${nameOf(light)}, which has a map (cookie texture); the shaders recompile now and each time a pool slot switches between a textured and an untextured spot. Cause: three's light set hash includes the cookie texture of every spot. Fix: give every adopted spot the same map, or keep textured spots unadopted.`);
       }
       return out;
     },

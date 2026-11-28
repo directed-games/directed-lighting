@@ -712,8 +712,13 @@ export interface DirectedLightingRig {
    * and setEnabled(true) adopts them again. Lights beyond the pools are skipped ('pool full', with a warning
    * naming the `pools` value to set); other light types are skipped ('unsupported type'). Adopting a light twice
    * does nothing.
-   * Caveat: while adopted, game code that READS `light.intensity` gets 0; the value it last wrote is in
-   * `light.userData.directedLighting.intensity`.
+   * Shadowed spots get the pool's castShadow slots first (capped by pools.spotShadows); adopted point lights
+   * lose their shadows. A light the game removes from the scene goes dark.
+   * Caveat: while adopted, game code that READS `light.intensity` gets 0 (so do `clone()` and `toJSON()`); the
+   * value it last wrote is in `light.userData.directedLighting.intensity`.
+   * Caveat: a spot with a `map` (cookie) recompiles shaders on adoption and whenever a pool slot switches between
+   * a textured and an untextured spot, because three's light set hash includes the map (warns once per light).
+   * Give every adopted spot the same map, or keep textured spots unadopted.
    */
   adoptLights(lights: THREE.Light[]): { adopted: THREE.Light[]; skipped: LightAdoptionSkip[] };
   /** Gives adopted lights (every one without an argument) back to the game with their last-written intensity and castShadow. */

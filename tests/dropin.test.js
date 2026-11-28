@@ -843,6 +843,50 @@ describe('adoptLights', () => {
     expect(warn.mock.calls.some(([m]) => /PointLight or SpotLight/.test(m) && /Fix:/.test(m))).toBe(true);
     warn.mockRestore();
   });
+  it('gives a shadowed game spot the shadow slot even when an unshadowed spot is nearer', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 0, spot: 2, spotShadows: 1 } });
+    const near = new THREE.SpotLight('#fff', 3, 20); near.position.set(0, 1, -2);
+    const far = new THREE.SpotLight('#fff', 3, 20); far.position.set(0, 1, -15); far.castShadow = true;
+    scene.add(near, near.target, far, far.target);
+    rig.adoptLights([near, far]);
+    rig.update(1); rig.update(1);
+    const shadowSlot = rig.pools.spot.find((s) => s.castShadow);
+    const plainSlot = rig.pools.spot.find((s) => !s.castShadow);
+    expect(shadowSlot.position.toArray()).toEqual([0, 1, -15]);
+    expect(shadowSlot.intensity).toBeCloseTo(3);
+    expect(plainSlot.position.toArray()).toEqual([0, 1, -2]);
+    expect(plainSlot.intensity).toBeCloseTo(3);
+    warn.mockRestore();
+  });
+  it('darkens the slot of a light the game removes from the scene', () => {
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const torch = new THREE.PointLight('#f80', 5, 10); scene.add(torch);
+    rig.adoptLights([torch]);
+    rig.update(1); rig.update(1);
+    expect(rig.pools.point[0].intensity).toBeCloseTo(5);
+    scene.remove(torch);
+    rig.update(1); rig.update(1);
+    expect(rig.pools.point[0].intensity).toBe(0);
+  });
+  it('warns that adopting a spot with a map recompiles shaders', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 0, spot: 1, spotShadows: 0 } });
+    const gobo = new THREE.SpotLight('#fff', 3, 20); gobo.map = new THREE.Texture();
+    scene.add(gobo, gobo.target);
+    rig.adoptLights([gobo]);
+    const hits = warn.mock.calls.filter(([m]) => /map/.test(m) && /recompile/.test(m) && /Cause:/.test(m) && /Fix:/.test(m));
+    expect(hits.length).toBe(1);
+    warn.mockRestore();
+  });
+  it('names point lights in the shadow warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const lamp = new THREE.PointLight(); lamp.castShadow = true; scene.add(lamp);
+    rig.adoptLights([lamp]);
+    expect(warn.mock.calls.some(([m]) => /adopted point lights lose their shadows/.test(m))).toBe(true);
+    warn.mockRestore();
+  });
 });
 
 describe('ledger entries with a target', () => {

@@ -568,8 +568,14 @@ export function createDirectedLighting(renderer, scene, camera, {
      * recompiles shaders. Each adopted light reads 0 and stops casting shadows; the pool follows its
      * world position, colour, intensity, distance, visibility and (spots) target, angle, penumbra and map
      * every update, so game code that animates it keeps working. setEnabled(false) gives the lights back.
-     * Caveat: while adopted, game code that reads `light.intensity` gets 0; the value it last wrote is in
-     * `light.userData.directedLighting.intensity`. Adopting a light twice does nothing.
+     * Shadowed spots get the pool's castShadow slots first (capped by pools.spotShadows); adopted point
+     * lights lose their shadows. A light the game removes from the scene goes dark.
+     * Caveat: while adopted, game code that reads `light.intensity` gets 0 (so do clone() and toJSON());
+     * the value it last wrote is in `light.userData.directedLighting.intensity`. Adopting a light twice does
+     * nothing.
+     * Caveat: a spot with a `map` (cookie) recompiles shaders on adoption and whenever a pool slot switches
+     * between a textured and an untextured spot, because three's light set hash includes the map (warns once
+     * per light). Give every adopted spot the same map, or keep textured spots unadopted.
      */
     adoptLights(lights) {
       return adopter.adopt(lights);

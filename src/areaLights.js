@@ -144,7 +144,9 @@ export function createSpotLightPool(scene, {
 
 /**
  * Smoothly assigns a pool of `SpotLight`s to the highest-priority spot sources near `camera`.
- * Each source: `{ at: Vector3, target: Vector3, colour: Color, strength, reach, angle?, penumbra?, map?, gain?: () => number }`.
+ * Each source: `{ at: Vector3, target: Vector3, colour: Color, strength, reach, angle?, penumbra?, map?, shadow?, gain?: () => number }`.
+ * When any source sets `shadow`, sources with `shadow: true` get the pool's castShadow slots first (nearest
+ * first) and the rest get the unshadowed slots; without it, the nearest sources take any slot.
  */
 export function createSpotLightController({
   pool = [],
@@ -160,30 +162,44 @@ export function createSpotLightController({
       if (!pool.length) return;
       const share = shareOverride != null ? shareOverride : ctx.bakedLight.lamps.value;
       const step = fade > 0 ? Math.min(1, dt / fade) : 1;
-      const wanted = new Set(
-        sources
-          .map((s) => {
-            const g = gainOf(s);
-            return [g > 0 ? s.at.distanceTo(camera.position) / Math.max(0.1, s.strength * g) : Infinity, s];
-          })
-          .filter((x) => x[0] < Infinity)
-          .sort((x, y) => x[0] - y[0])
-          .slice(0, pool.length)
-          .map((x) => x[1]),
-      );
-      const held = new Set(slots.map((sl) => sl.source));
-      for (const slot of slots) {
-        if (slot.source && !wanted.has(slot.source)) {
-          slot.w -= step;
-          if (slot.w <= 0) { slot.source = null; slot.w = 0; }
-        } else if (slot.source) {
-          slot.w = Math.min(1, slot.w + step);
-        }
+      const ranked = sources
+        .map((s) => {
+          const g = gainOf(s);
+          return [g > 0 ? s.at.distanceTo(camera.position) / Math.max(0.1, s.strength * g) : Infinity, s];
+        })
+        .filter((x) => x[0] < Infinity)
+        .sort((x, y) => x[0] - y[0])
+        .map((x) => x[1]);
+      // Slot groups, each with the sources it wants. Without any `shadow` flag every slot is one group;
+      // with flags, shadow-casting sources take the castShadow slots first (nearest first), the rest take
+      // the unshadowed slots and spill into castShadow slots no shadowed source wants.
+      const groups = [];
+      if (sources.some((s) => s.shadow !== undefined)) {
+        const lit = slots.filter((_, i) => pool[i].castShadow);
+        const plain = slots.filter((_, i) => !pool[i].castShadow);
+        const forLit = ranked.filter((s) => s.shadow).slice(0, lit.length);
+        const rest = ranked.filter((s) => !forLit.includes(s));
+        const forPlain = rest.slice(0, plain.length);
+        const spill = rest.slice(plain.length, plain.length + lit.length - forLit.length);
+        groups.push([lit, new Set([...forLit, ...spill])], [plain, new Set(forPlain)]);
+      } else {
+        groups.push([slots, new Set(ranked.slice(0, pool.length))]);
       }
-      for (const s of wanted) {
-        if (held.has(s)) continue;
-        const free = slots.find((sl) => !sl.source);
-        if (free) { free.source = s; free.w = step; }
+      for (const [group, wanted] of groups) {
+        const held = new Set(group.map((sl) => sl.source));
+        for (const slot of group) {
+          if (slot.source && !wanted.has(slot.source)) {
+            slot.w -= step;
+            if (slot.w <= 0) { slot.source = null; slot.w = 0; }
+          } else if (slot.source) {
+            slot.w = Math.min(1, slot.w + step);
+          }
+        }
+        for (const s of wanted) {
+          if (held.has(s)) continue;
+          const free = group.find((sl) => !sl.source);
+          if (free) { free.source = s; free.w = step; }
+        }
       }
       pool.forEach((spot, i) => {
         const { source: s, w } = slots[i];
