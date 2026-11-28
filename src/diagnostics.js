@@ -67,6 +67,56 @@ function countCustomNodeTextures(mat) {
   return seenTex.size;
 }
 
+/** Samplers the scene's lights add to every lit material: LTC tables, IES and cookie maps, shadowed spots. */
+function countLightSamplers(scene) {
+  let samplers = 0;
+  let hasRectArea = false;
+  const maps = new Set();
+  if (!scene) return 0;
+  scene.traverse((o) => {
+    if (!o.isLight) return;
+    if (o.isRectAreaLight && !hasRectArea) {
+      hasRectArea = true;
+      samplers += 2; // LTC_1 + LTC_2
+    }
+    if (o.iesMap && o.iesMap.isTexture && !maps.has(o.iesMap.uuid)) {
+      maps.add(o.iesMap.uuid);
+      samplers += 1;
+    }
+    if (o.map && o.map.isTexture && !maps.has(o.map.uuid)) {
+      maps.add(o.map.uuid);
+      samplers += 1;
+    }
+    if (o.isSpotLight && o.castShadow) samplers += 1;
+  });
+  return samplers;
+}
+
+/** One material's estimate: its texture slots, custom node textures, envMap and (lit) shadow and light samplers. */
+function estimate(m, lightSamplers, { envOverhead = 1, shadowOverhead = 1, aoOverhead = 0 } = {}) {
+  const slots = [];
+  const uniqueTexIds = new Set();
+  for (const slot of STANDARD_TEXTURE_SLOTS) {
+    if (m[slot] && m[slot].isTexture) {
+      slots.push(slot);
+      uniqueTexIds.add(m[slot].uuid);
+    }
+  }
+  const customNodeTextures = m.isNodeMaterial ? countCustomNodeTextures(m) : 0;
+  const baseTextures = Math.max(slots.length, uniqueTexIds.size) + customNodeTextures;
+  const isLit = m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshStandardNodeMaterial || m.isMeshPhysicalNodeMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial;
+  const overhead = (m.envMap ? envOverhead : 0) + (isLit ? shadowOverhead + aoOverhead + lightSamplers : 0);
+  return { slots, customNodeTextures, estimatedSamplers: baseTextures + overhead };
+}
+
+/**
+ * Estimated samplers `material` binds per shader stage when drawn in `scene` (whose lights add to every lit
+ * material), the same estimate inspectMaterials reports.
+ */
+export function estimateMaterialSamplers(material, scene = null, options = {}) {
+  return estimate(material, countLightSamplers(scene), options).estimatedSamplers;
+}
+
 /**
  * Estimates per-material WebGPU sampler consumption across `scene` against the hard
  * 16-sampler per-stage WebGPU limit (Three.js r187 binds one sampler per filtered texture).
@@ -79,30 +129,8 @@ export function inspectMaterials(scene, {
   aoOverhead = 0,
 } = {}) {
   const unique = new Map();
-  // Count scene-level light samplers (LTC area lights, IES maps, Projector/Spot cookie maps, shadowed spots)
-  let sceneLightSamplers = 0;
-  let hasRectArea = false;
-  const uniqueLightMaps = new Set();
   if (scene) {
     scene.traverse((o) => {
-      if (o.isLight) {
-        if (o.isRectAreaLight && !hasRectArea) {
-          hasRectArea = true;
-          sceneLightSamplers += 2; // LTC_1 + LTC_2
-        }
-        if (o.iesMap && o.iesMap.isTexture && !uniqueLightMaps.has(o.iesMap.uuid)) {
-          uniqueLightMaps.add(o.iesMap.uuid);
-          sceneLightSamplers += 1;
-        }
-        if (o.map && o.map.isTexture && !uniqueLightMaps.has(o.map.uuid)) {
-          uniqueLightMaps.add(o.map.uuid);
-          sceneLightSamplers += 1;
-        }
-        if (o.isSpotLight && o.castShadow) {
-          sceneLightSamplers += 1;
-        }
-        return;
-      }
       if (!(o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) || !o.material) return;
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
@@ -111,24 +139,13 @@ export function inspectMaterials(scene, {
       }
     });
   }
+  const lightSamplers = countLightSamplers(scene);
 
   const materials = [];
   let overBudget = 0, nearBudget = 0;
 
   for (const m of unique.values()) {
-    const slots = [];
-    const uniqueTexIds = new Set();
-    for (const slot of STANDARD_TEXTURE_SLOTS) {
-      if (m[slot] && m[slot].isTexture) {
-        slots.push(slot);
-        uniqueTexIds.add(m[slot].uuid);
-      }
-    }
-    const customNodeTex = m.isNodeMaterial ? countCustomNodeTextures(m) : 0;
-    const baseTextures = Math.max(slots.length, uniqueTexIds.size) + customNodeTex;
-    const isLit = m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshStandardNodeMaterial || m.isMeshPhysicalNodeMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial;
-    const overhead = (m.envMap ? envOverhead : 0) + (isLit ? shadowOverhead + aoOverhead + sceneLightSamplers : 0);
-    const estimatedSamplers = baseTextures + overhead;
+    const { slots, customNodeTextures, estimatedSamplers } = estimate(m, lightSamplers, { envOverhead, shadowOverhead, aoOverhead });
 
     let status = 'ok';
     if (estimatedSamplers > maxSamplers) { status = 'over'; overBudget++; }
@@ -139,7 +156,7 @@ export function inspectMaterials(scene, {
       type: m.type,
       uuid: m.uuid,
       slots,
-      customNodeTextures: customNodeTex,
+      customNodeTextures,
       estimatedSamplers,
       status,
     });

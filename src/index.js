@@ -39,6 +39,7 @@ export { RAYTRACING_DEFAULTS, collectTraceableMeshes, createRayTracedLighting } 
 export { LIGHTMAP_DEFAULTS, ensureLightmapUVs, createGPULightMapper } from './lightmapper.js';
 export { SAMPLER_BUDGET_LIMIT, DEBUG_VIEWS, inspectMaterials, createDebugViewController } from './diagnostics.js';
 export { createDirectedLighting, prepareGLTF } from './rig.js';
+export { adoptMaterials } from './adopt.js';
 export { createLedger } from './ledger.js';
 export { ATMOSPHERE, DEFAULT_LIGHT, PROBES, SUN_SHADOW, createSky, createDust } from './sky.js';
 export { STARFIELD_DEFAULTS, generateStar, generateStarCatalog, createStarfield } from './starfield.js';

@@ -1,9 +1,13 @@
-// Takes over the game's PointLights and SpotLights: each adopted light is zeroed and drives a slot in a
-// fixed kit pool instead, so adding lights never forces shader recompiles. The pool reads the light live,
-// so game code that moves, recolours or dims it keeps working.
+// Take-over steps. Lights: each adopted PointLight or SpotLight is zeroed and drives a slot in a fixed kit
+// pool instead, so adding lights never forces shader recompiles; the pool reads the light live, so game code
+// that moves, recolours or dims it keeps working. Materials: glass, water and foliage slots get the kit's
+// materials, keeping their authored maps, within the 16-sampler budget.
 import * as THREE from 'three/webgpu';
 import { createLampPools, createLampPoolController } from './lamps.js';
 import { createSpotLightPool, createSpotLightController } from './areaLights.js';
+import { createWaterMaterial, createGlassMaterial } from './shaders/water.js';
+import { createFoliageMaterial } from './shaders/foliage.js';
+import { estimateMaterialSamplers, SAMPLER_BUDGET_LIMIT } from './diagnostics.js';
 
 const nameOf = (light) => `${(light && light.type) || typeof light} "${(light && (light.name || light.uuid)) || String(light)}"`;
 
@@ -162,4 +166,171 @@ export function createLightAdopter({ scene, ledger, caps, enabled = () => true, 
       spots.update(camera, dt, 1);
     },
   };
+}
+
+export const DEFAULT_GLTF_PATTERNS = {
+  glass: /glass|window|crystal|lens|bottle/i,
+  water: /water|pond|pool|river|lagoon|puddle/i,
+  foliage: /leaf|leaves|foliage|canopy|bush|fern|hedge|grass/i,
+};
+const MATERIAL_KINDS = ['glass', 'water', 'foliage'];
+// Authored texture slots an upgrade keeps, each with the node slot that wins when the kit shader sets it.
+const AUTHORED_MAPS = {
+  map: 'colorNode',
+  normalMap: 'normalNode',
+  roughnessMap: 'roughnessNode',
+  metalnessMap: 'metalnessNode',
+  aoMap: 'aoNode',
+  emissiveMap: 'emissiveNode',
+};
+// Every material adoptMaterials made -> its kind, so a second call leaves it alone.
+const kitMaterials = new WeakMap();
+
+const meshName = (mesh) => `"${mesh.name || mesh.uuid}"`;
+const materialName = (m) => `"${m.name || m.uuid}"`;
+
+/**
+ * The kind (`glass`, `water`, `foliage`) a material slot looks like, or null. A `userData.directedLighting.kind`
+ * tag on the material (or on a single-material mesh) wins over the name patterns; a tag outside `kinds`
+ * (such as 'none') keeps the slot as authored. Patterns test the material name, plus the mesh name when the
+ * mesh has one material (a multi-material mesh's name says nothing about one slot).
+ */
+function kindOf(mesh, material, single, patterns, kinds) {
+  const own = material.userData && material.userData.directedLighting;
+  const meshTag = single && mesh.userData ? mesh.userData.directedLighting : null;
+  const tag = (own && own.kind) || (meshTag && meshTag.kind) || null;
+  if (tag) return kinds.includes(tag) ? tag : null;
+  const text = single ? `${material.name || ''} ${mesh.name || ''}` : (material.name || '');
+  for (const kind of kinds) if (patterns[kind] && patterns[kind].test(text)) return kind;
+  return null;
+}
+
+/** Every mesh material slot under `root` that looks like glass, water or foliage: `{ mesh, slot, material, kind }`. */
+export function detectMaterials(root, { patterns = DEFAULT_GLTF_PATTERNS, kinds = MATERIAL_KINDS } = {}) {
+  const found = [];
+  root.traverse((o) => {
+    if (!(o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) || !o.material) return;
+    const single = !Array.isArray(o.material);
+    (single ? [o.material] : o.material).forEach((material, slot) => {
+      if (!material || kitMaterials.has(material)) return;
+      const kind = kindOf(o, material, single, patterns, kinds);
+      if (kind) found.push({ mesh: o, slot, material, kind });
+    });
+  });
+  return found;
+}
+
+function build(kind, mesh, from, { env, lightSets, context, sunDir }) {
+  if (kind === 'glass') {
+    return createGlassMaterial({
+      name: from.name || `${mesh.name}-glass`,
+      colour: from.color ? `#${from.color.getHexString()}` : '#e8f5ff',
+      roughness: Math.min(0.15, from.roughness ?? 0.04),
+      env,
+      lightSets,
+    });
+  }
+  if (kind === 'water') {
+    return createWaterMaterial({ name: from.name || `${mesh.name}-water`, env, lightSets, context });
+  }
+  return createFoliageMaterial({
+    name: from.name || `${mesh.name}-foliage`,
+    albedo: from.map,
+    normal: from.normalMap || null,
+    sunDir,
+    lightSets,
+    context,
+  });
+}
+
+/** Copies the authored maps the kit shader does not replace with its own node, with the values that scale them. */
+function keepMaps(from, to) {
+  for (const [slot, node] of Object.entries(AUTHORED_MAPS)) {
+    if (!from[slot] || to[node] || to[slot]) continue;
+    to[slot] = from[slot];
+    if (slot === 'normalMap' && from.normalScale) to.normalScale.copy(from.normalScale);
+    if (slot === 'aoMap') to.aoMapIntensity = from.aoMapIntensity ?? 1;
+    if (slot === 'emissiveMap' && from.emissive) {
+      to.emissive.copy(from.emissive);
+      to.emissiveIntensity = from.emissiveIntensity ?? 1;
+    }
+  }
+}
+
+/**
+ * Takes over the game's materials: each mesh material slot (arrays per index) that looks like glass, water or
+ * foliage (a `userData.directedLighting.kind` tag, else `patterns` on the names) gets the kit's material.
+ * Authored `map`, `normalMap`, `roughnessMap`, `metalnessMap`, `aoMap` and `emissiveMap` carry over unless the
+ * kit shader drives that channel itself (water's colour and wave normals; foliage reads `map` as its albedo and
+ * `normalMap` as its relief). Foliage needs a `map`. A slot whose upgrade the sampler estimate puts over 16 per
+ * stage stays as authored, with a warning. Shadow flags: a mesh whose every slot is now glass or water stops
+ * casting, one with a foliage slot casts, and every upgraded mesh receives.
+ *
+ * `ledger`: slot swaps (the mesh's 'material', or the material array at the slot index) and shadow flags go
+ * through it, so a revert gives the game its materials back; without one, writes are direct.
+ * `enabled()`: false while the rig shows the game's own look; writes then wait for reapply.
+ * `kinds`: which kinds to upgrade. `sunDir`: initial sun direction for foliage.
+ */
+export function adoptMaterials(gltfOrRoot, {
+  env = null,
+  lightSets = {},
+  context,
+  patterns = DEFAULT_GLTF_PATTERNS,
+  ledger = null,
+  sunDir = null,
+  kinds = MATERIAL_KINDS,
+  enabled = () => true,
+} = {}) {
+  const root = gltfOrRoot && gltfOrRoot.scene ? gltfOrRoot.scene : gltfOrRoot;
+  if (!root || !root.traverse) {
+    throw new Error(`adoptMaterials: expected a GLTF result ({ scene }) or Object3D, got ${String(gltfOrRoot)}. Cause: the loader result or mesh was not passed (or is still a Promise). Fix: pass the loaded gltf, gltf.scene or a mesh, e.g. rig.adoptMaterials(await loader.loadAsync(url)).`);
+  }
+  // The scene's lights add samplers to every lit material.
+  let scene = root;
+  while (scene.parent) scene = scene.parent;
+  const write = (target, key, value) => {
+    if (target[key] === value) return;
+    if (!ledger) { target[key] = value; return; }
+    ledger.set(target, key, value);
+    if (!enabled()) target[key] = ledger.original(target, key);
+  };
+
+  const out = { upgraded: [], skipped: [] };
+  // mesh -> slot -> kind upgraded in this call
+  const touched = new Map();
+  for (const { mesh, slot, material: from, kind } of detectMaterials(root, { patterns, kinds })) {
+    if (kind === 'foliage' && !from.map) {
+      out.skipped.push({ mesh, slot, reason: 'no map' });
+      const tag = from.userData && from.userData.directedLighting;
+      if (tag && tag.kind === 'foliage') {
+        console.warn(`directed-lighting: adoptMaterials left material ${materialName(from)} (slot ${slot} of mesh ${meshName(mesh)}) as authored (reason 'no map'). Cause: it is tagged kind 'foliage', and the foliage shader colours leaves from the material's map, which it does not have. Fix: give the material its leaf texture as map, or tag it with another kind.`);
+      }
+      continue;
+    }
+    const to = build(kind, mesh, from, { env, lightSets, context, sunDir });
+    keepMaps(from, to);
+    const samplers = estimateMaterialSamplers(to, scene);
+    if (samplers > SAMPLER_BUDGET_LIMIT) {
+      to.dispose();
+      out.skipped.push({ mesh, slot, reason: 'sampler budget' });
+      console.warn(`directed-lighting: adoptMaterials left material ${materialName(from)} (slot ${slot} of mesh ${meshName(mesh)}) as authored (reason 'sampler budget'). Cause: the kit's ${kind} material with its authored maps and the scene's lights needs an estimated ${samplers} samplers, over WebGPU's ${SAMPLER_BUDGET_LIMIT} per shader stage. Fix: remove maps this material does not need (aoMap, emissiveMap, metalnessMap), take cookie maps or castShadow off spot lights in the scene, or tag it userData.directedLighting = { kind: 'none' } to keep it as authored.`);
+      continue;
+    }
+    kitMaterials.set(to, kind);
+    if (Array.isArray(mesh.material)) write(mesh.material, slot, to);
+    else write(mesh, 'material', to);
+    out.upgraded.push({ mesh, slot, from, to, kind });
+    if (!touched.has(mesh)) touched.set(mesh, new Map());
+    touched.get(mesh).set(slot, kind);
+  }
+
+  for (const [mesh, upgradedNow] of touched) {
+    // While disabled the slots hold the game's materials, so this call's upgrades are looked up by slot.
+    const slots = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const kindsNow = slots.map((m, i) => upgradedNow.get(i) || kitMaterials.get(m));
+    if (kindsNow.every((k) => k === 'glass' || k === 'water')) write(mesh, 'castShadow', false);
+    else if (kindsNow.includes('foliage')) write(mesh, 'castShadow', true);
+    write(mesh, 'receiveShadow', true);
+  }
+  return out;
 }

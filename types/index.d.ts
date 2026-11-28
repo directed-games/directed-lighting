@@ -635,9 +635,40 @@ export function prepareGLTF(gltfOrRoot: any, rig?: any, options?: any): {
   staticMeshes: THREE.Mesh[];
   glowingMeshes: THREE.Mesh[];
   emissiveSources: any[];
-  upgradedMaterials: Array<{ mesh: THREE.Object3D; from: any; to: any; kind: string }>;
+  /** Without a rig: the slots upgraded here. With a rig: empty (call rig.adoptMaterials). */
+  upgradedMaterials: MaterialUpgrade[];
+  /** Every material slot that looks like glass, water or foliage (before any upgrade). */
+  detected: Array<{ mesh: THREE.Object3D; slot: number; material: THREE.Material; kind: MaterialKind }>;
   report: ReturnType<typeof inspectMaterials>;
 };
+export type MaterialKind = 'glass' | 'water' | 'foliage';
+/** `slot` is the material array index, or 0 for a single material. */
+export interface MaterialUpgrade { mesh: THREE.Object3D; slot: number; from: THREE.Material; to: THREE.Material; kind: MaterialKind }
+export interface MaterialAdoptionSkip { mesh: THREE.Object3D; slot: number; reason: 'sampler budget' | 'no map' }
+export interface AdoptMaterialsOptions {
+  /** envMap for the upgraded materials (default none: they use scene.environment). */
+  env?: THREE.Texture | null;
+  /** Light sets for the upgraded materials; `dynamic` becomes their lightsNode. Default none (the scene's lights). */
+  lightSets?: { still?: any; dynamic?: any; far?: any };
+  context?: any;
+  /** Name patterns per kind, tested when no `userData.directedLighting.kind` tag is set. */
+  patterns?: Partial<Record<MaterialKind, RegExp>>;
+  /** Records every swap and shadow flag so it can be reverted; without one, writes are direct. */
+  ledger?: Ledger | null;
+  /** Which kinds to upgrade (default all three). */
+  kinds?: MaterialKind[];
+  /** Initial sun direction for foliage. */
+  sunDir?: THREE.Vector3 | null;
+  /** False while the rig shows the game's look: writes are recorded and wait for reapply. */
+  enabled?: () => boolean;
+}
+/**
+ * Upgrades each glass, water or foliage material slot under `root` (tag `userData.directedLighting.kind`, or
+ * `'none'` to opt out; else name patterns) to the kit's material, keeping authored map, normalMap, roughnessMap,
+ * metalnessMap, aoMap and emissiveMap unless the kit shader drives that channel. Foliage reads `map` as albedo.
+ * A slot whose upgrade is estimated over 16 samplers stays as authored ('sampler budget', with a warning).
+ */
+export function adoptMaterials(gltfOrRoot: any, options?: AdoptMaterialsOptions): { upgraded: MaterialUpgrade[]; skipped: MaterialAdoptionSkip[] };
 export interface Ledger {
   set(target: object, key: string, value: any): void;
   /** Runs `entry.apply()` now; revert and reapply run it in both directions. `forget(target)` drops it. */
@@ -723,6 +754,12 @@ export interface DirectedLightingRig {
   adoptLights(lights: THREE.Light[]): { adopted: THREE.Light[]; skipped: LightAdoptionSkip[] };
   /** Gives adopted lights (every one without an argument) back to the game with their last-written intensity and castShadow. */
   releaseLights(lights?: THREE.Light[]): void;
+  /**
+   * Hands the game's materials to the kit: glass, water and foliage slots (per index) get the kit's materials,
+   * keeping authored maps, within 16 samplers. Swaps and shadow flags go through the ledger, so
+   * setEnabled(false) restores the game's materials. A second call leaves upgraded slots alone.
+   */
+  adoptMaterials(gltfOrRoot: any, options?: AdoptMaterialsOptions): { upgraded: MaterialUpgrade[]; skipped: MaterialAdoptionSkip[] };
   [key: string]: any;
 }
 export interface LightAdoptionSkip {

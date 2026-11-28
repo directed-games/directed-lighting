@@ -898,3 +898,84 @@ describe('ledger entries with a target', () => {
     expect(calls).toEqual(['apply']);
   });
 });
+
+describe('adoptMaterials', () => {
+  it('upgrades each slot of a multi-material mesh separately and keeps authored maps', () => {
+    const { rig, scene } = makeTestRig();
+    const map = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    const glass = new THREE.MeshStandardMaterial({ name: 'window_glass', normalMap: map });
+    const frame = new THREE.MeshStandardMaterial({ name: 'frame' });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), [frame, glass]); scene.add(mesh);
+    const res = rig.adoptMaterials(mesh);
+    expect(mesh.material[0]).toBe(frame);
+    expect(mesh.material[1].isMeshPhysicalNodeMaterial).toBe(true);
+    expect(mesh.material[1].normalMap).toBe(map);
+    expect(res.upgraded.map((u) => [u.slot, u.kind])).toEqual([[1, 'glass']]);
+  });
+  it('passes the authored map to foliage as albedo', () => {
+    const { rig, scene } = makeTestRig();
+    const map = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    const leaf = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial({ name: 'leaves', map }));
+    scene.add(leaf); rig.adoptMaterials(leaf);
+    expect(leaf.material.userData.trace.map).toBe(map);
+  });
+  it('gives both slots back while disabled and upgrades them again on enable', () => {
+    const { rig, scene } = makeTestRig();
+    const glass = new THREE.MeshStandardMaterial({ name: 'glass' });
+    const pond = new THREE.MeshStandardMaterial({ name: 'pond' });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), [glass, pond]); scene.add(mesh);
+    rig.update(1 / 60);
+    const res = rig.adoptMaterials(mesh);
+    const [toGlass, toWater] = res.upgraded.map((u) => u.to);
+    expect(res.upgraded.map((u) => u.kind)).toEqual(['glass', 'water']);
+    expect(mesh.castShadow).toBe(false);
+    rig.setEnabled(false);
+    expect(mesh.material[0]).toBe(glass);
+    expect(mesh.material[1]).toBe(pond);
+    expect(mesh.castShadow).toBe(false);
+    rig.setEnabled(true);
+    expect(mesh.material[0]).toBe(toGlass);
+    expect(mesh.material[1]).toBe(toWater);
+    expect(mesh.castShadow).toBe(false);
+    for (let i = 0; i < 61; i++) rig.update(1 / 60);
+    expect(mesh.castShadow).toBe(false);
+  });
+  it('waits for enable when adopted while disabled', () => {
+    const { rig, scene } = makeTestRig();
+    const glass = new THREE.MeshStandardMaterial({ name: 'glass' });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), glass); scene.add(mesh);
+    rig.setEnabled(false);
+    const res = rig.adoptMaterials(mesh);
+    expect(mesh.material).toBe(glass);
+    rig.setEnabled(true);
+    expect(mesh.material).toBe(res.upgraded[0].to);
+    expect(rig.adoptMaterials(mesh).upgraded).toEqual([]);
+  });
+  it('leaves a slot whose upgrade would pass 16 samplers as authored, with a warning naming it', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig();
+    const tex = () => new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    for (let i = 0; i < 10; i++) {
+      const s = new THREE.SpotLight('#fff', 0); s.map = tex(); scene.add(s);
+    }
+    const heavy = new THREE.MeshStandardMaterial({
+      name: 'heavy_glass', map: tex(), normalMap: tex(), roughnessMap: tex(), metalnessMap: tex(), aoMap: tex(), emissiveMap: tex(),
+    });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), heavy); scene.add(mesh);
+    const res = rig.adoptMaterials(mesh);
+    expect(mesh.material).toBe(heavy);
+    expect(res.upgraded).toEqual([]);
+    expect(res.skipped).toEqual([{ mesh, slot: 0, reason: 'sampler budget' }]);
+    expect(warn.mock.calls.some(([m]) => m.includes('"heavy_glass"') && m.includes('sampler budget'))).toBe(true);
+    warn.mockRestore();
+  });
+  it('leaves materials alone in rig.prepareGLTF and reports what it detected', () => {
+    const { rig, scene } = makeTestRig();
+    const glass = new THREE.MeshStandardMaterial({ name: 'glass' });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), glass); scene.add(mesh);
+    const res = rig.prepareGLTF(mesh);
+    expect(mesh.material).toBe(glass);
+    expect(res.upgradedMaterials).toEqual([]);
+    expect(res.detected).toEqual([{ mesh, slot: 0, material: glass, kind: 'glass' }]);
+  });
+});

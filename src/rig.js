@@ -19,14 +19,12 @@ import { createAudit } from './audit.js';
 import { createContactShadows } from './shadows.js';
 import { createLevels } from './levels.js';
 import { extractEmissiveSources } from './lamps.js';
-import { createLightAdopter } from './adopt.js';
+import { createLightAdopter, adoptMaterials, detectMaterials, DEFAULT_GLTF_PATTERNS } from './adopt.js';
 import { enableClusteredLighting } from './photometric.js';
 import { serializeLook, applyLookPreset, decodeLookFromParam } from './presets.js';
 import { inspectMaterials, createDebugViewController } from './diagnostics.js';
 import { createGPULightMapper } from './lightmapper.js';
 import { createRayTracedLighting } from './raytracing.js';
-import { createWaterMaterial, createGlassMaterial } from './shaders/water.js';
-import { createFoliageMaterial } from './shaders/foliage.js';
 
 const SUN_MODES = ['drive', 'add', 'none'];
 const POST_MODES = ['kit', 'node', 'none'];
@@ -46,22 +44,18 @@ function pickSun(all) {
   return pool.reduce((best, l) => (!best || l.intensity > best.intensity ? l : best), null);
 }
 
-const DEFAULT_GLTF_PATTERNS = {
-  glass: /glass|window|crystal|lens|bottle/i,
-  water: /water|pond|pool|river|lagoon|puddle/i,
-  foliage: /leaf|leaves|foliage|canopy|bush|fern|hedge|grass/i,
-};
-
 /**
  * Drop-in enhancer for any loaded `.glb`/`.gltf` scene (`gltf` object or root `Object3D`):
  * - Sets shadow flags; without a rig, wires `env` into `envMap` (with a rig the sky arrives through
  *   `scene.environment`). Never sets `lightsNode`, so the game's own lights stay visible.
  * - Attaches `userData.trace` stand-in descriptors so WebGPU path tracing works cleanly
- * - Upgrades materials matching naming or `userData` hints (glass, water, foliage)
+ * - Detects glass, water and foliage material slots (naming or `userData` hints) and lists them in `detected`.
+ *   With a rig nothing is swapped: hand them over with `rig.adoptMaterials`. Without a rig they are upgraded
+ *   here (`adoptMaterials` with direct writes) and listed in `upgradedMaterials`.
  * - Extracts emissive meshes for `createLampPoolController`
  * - Lists opaque meshes in `staticMeshes` (never merges them; pass static roots to `rig.addLevel` yourself)
  *
- * `lightsNode` only feeds the light sets of upgraded glass/water/foliage materials.
+ * `lightsNode` only feeds the light sets of glass/water/foliage materials upgraded without a rig.
  * With a rig, writes to the game's meshes and materials go through `rig.ledger`.
  */
 export function prepareGLTF(gltfOrRoot, rig = null, {
@@ -91,60 +85,18 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
   };
 
   root.updateMatrixWorld(true);
+  const kinds = [upgradeGlass && 'glass', upgradeWater && 'water', upgradeFoliage && 'foliage'].filter(Boolean);
+  const detected = detectMaterials(root, { patterns, kinds });
+  // With a rig the game hands materials over with rig.adoptMaterials; without one they upgrade here.
+  if (!rig) {
+    upgradedMaterials.push(...adoptMaterials(root, { env, lightSets, context, patterns, kinds }).upgraded);
+  }
+  // A mesh whose first slot became a kit material keeps the kit's own shadow flags and trace.
+  const upgradedFirst = new Set(upgradedMaterials.filter((u) => u.slot === 0).map((u) => u.mesh));
   root.traverse((o) => {
-    if (!(o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) || !o.material) return;
+    if (!(o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) || !o.material || upgradedFirst.has(o)) return;
     const mat = Array.isArray(o.material) ? o.material[0] : o.material;
     if (!mat) return;
-    const matName = `${mat.name || ''} ${o.name || ''}`;
-    const extras = (mat.userData && mat.userData.directedLighting) || (o.userData && o.userData.directedLighting) || null;
-    const kind = (extras && extras.kind) || null;
-
-    if (upgradeGlass && (kind === 'glass' || (patterns.glass && patterns.glass.test(matName)))) {
-      const next = createGlassMaterial({
-        name: mat.name || `${o.name}-glass`,
-        colour: mat.color ? `#${mat.color.getHexString()}` : '#e8f5ff',
-        roughness: Math.min(0.15, mat.roughness ?? 0.04),
-        env,
-        lightSets,
-      });
-      o.material = next;
-      o.castShadow = false;
-      o.receiveShadow = true;
-      upgradedMaterials.push({ mesh: o, from: mat, to: next, kind: 'glass' });
-      return;
-    }
-
-    if (upgradeWater && (kind === 'water' || (patterns.water && patterns.water.test(matName)))) {
-      const next = createWaterMaterial({
-        name: mat.name || `${o.name}-water`,
-        env,
-        lightSets,
-        context,
-      });
-      o.material = next;
-      o.castShadow = false;
-      o.receiveShadow = true;
-      upgradedMaterials.push({ mesh: o, from: mat, to: next, kind: 'water' });
-      return;
-    }
-
-    if (upgradeFoliage && (kind === 'foliage' || (patterns.foliage && patterns.foliage.test(matName))) && mat.map) {
-      const next = createFoliageMaterial({
-        name: mat.name || `${o.name}-foliage`,
-        map: mat.map,
-        normalMap: mat.normalMap || null,
-        env,
-        lightSets,
-        sunDir: rig && rig.sky ? rig.sky.sunDir : undefined,
-        wind: rig && rig.quality ? rig.quality.wind : true,
-        context,
-      });
-      o.material = next;
-      o.castShadow = true;
-      o.receiveShadow = true;
-      upgradedMaterials.push({ mesh: o, from: mat, to: next, kind: 'foliage' });
-      return;
-    }
 
     // Wire standard/node materials into the kit's IBL, shadows & path-tracer stand-ins. With a rig the
     // sky arrives through scene.environment; a per-material envMap would override a game's own environment.
@@ -186,6 +138,7 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
     glowingMeshes,
     emissiveSources,
     upgradedMaterials,
+    detected,
     report: inspectMaterials(root),
   };
 }
@@ -430,8 +383,12 @@ export function createDirectedLighting(renderer, scene, camera, {
     if (!o.material || o.userData.mergedShadow) return;
     const slots = Array.isArray(o.material) ? o.material : [o.material];
     if (slots.every((m) => !m || m.transparent)) return;
-    if (!o.castShadow) ledger.set(o, 'castShadow', true);
-    if (!o.receiveShadow) ledger.set(o, 'receiveShadow', true);
+    // While disabled (rig.adoptMaterials can run then) the flags are recorded and wait for reapply.
+    for (const key of ['castShadow', 'receiveShadow']) {
+      if (o[key]) continue;
+      ledger.set(o, key, true);
+      if (!enabled) o[key] = ledger.original(o, key);
+    }
   };
   const scanShadows = () => {
     scene.traverse((o) => {
@@ -619,8 +576,27 @@ export function createDirectedLighting(renderer, scene, camera, {
       rig.addLevel(meshes);
     },
 
+    /**
+     * Detects glass, water and foliage material slots and lists them (`detected`), wires trace stand-ins and
+     * shadow flags, and extracts emissive meshes. It swaps no materials: hand them over with adoptMaterials.
+     */
     prepareGLTF(gltfOrRoot, opts = {}) {
       return prepareGLTF(gltfOrRoot, rig, opts);
+    },
+
+    /**
+     * Hands the game's materials to the kit: each glass, water or foliage slot (per index on multi-material
+     * meshes) gets the kit's material, keeping authored maps, unless that would pass 16 samplers. Swaps and
+     * shadow flags go through the ledger, so setEnabled(false) gives the game its materials back. Upgraded
+     * materials keep the game's lights (no lightsNode) and the scene's environment (no envMap).
+     */
+    adoptMaterials(gltfOrRoot, opts = {}) {
+      const root = gltfOrRoot && gltfOrRoot.scene ? gltfOrRoot.scene : gltfOrRoot;
+      // The shadow scan gives these meshes their flags first, so it never overrides the upgrade's own later.
+      if (autoShadows && root && root.traverse) {
+        root.traverse((o) => { if (o.isMesh && !owned.has(o) && !shadowSeen.has(o)) giveShadows(o); });
+      }
+      return adoptMaterials(gltfOrRoot, { context: ctx, sunDir: sky.sunDir, ledger, enabled: () => enabled, ...opts });
     },
 
     applyLook(presetOrId) {
