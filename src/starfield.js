@@ -220,6 +220,7 @@ export function createStarfield(scene, {
   const uBright = uniform(brightness);
   const uTwinkle = uniform(twinkle);
   const uOrigin = uniform(new THREE.Vector3());
+  const uScale = uniform(1);
 
   const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(posData, 4));
   const aCol = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colData, 4));
@@ -244,8 +245,8 @@ export function createStarfield(scene, {
   });
   material.userData.trace = false;
 
-  material.positionNode = rotatedPos.add(uOrigin);
-  material.scaleNode = aPos.w.mul(uVis.greaterThan(0.001).select(float(1), float(0)));
+  material.positionNode = rotatedPos.mul(uScale).add(uOrigin);
+  material.scaleNode = aPos.w.mul(uScale).mul(uVis.greaterThan(0.001).select(float(1), float(0)));
 
   // Crisp pinpoint Gaussian star core + delicate halo + subtle 4-point diffraction glint on brightest hero stars
   const colorNode = Fn(() => {
@@ -290,9 +291,14 @@ export function createStarfield(scene, {
       brightness: uBright,
       twinkle: uTwinkle,
       origin: uOrigin,
+      scale: uScale,
     },
     follow(target) {
       if (target) uOrigin.value.copy(target);
+    },
+    /** Scales star positions and sprite size by `k` so stars keep their on-screen size when the sky shrinks or grows. */
+    setScale(k) {
+      uScale.value = k;
     },
     dispose() {
       if (scene) scene.remove(sprite);

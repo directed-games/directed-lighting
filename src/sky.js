@@ -256,17 +256,27 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   }
   follow(new THREE.Vector3());
 
+  let radius = A.dome;
+  /** Fits the dome, starfield and PMREM capture to `r` world units (the rig keeps `r` inside camera.far). */
+  function setRadius(r) {
+    radius = r;
+    dome.scale.setScalar(r / A.dome);
+    if (starfield) starfield.setScale(r / A.dome);
+  }
+
   let env = null;
   function environment(refresh = false) {
     if (env && !refresh) return env.target.texture;
     if (!env) {
       const skyScene = new THREE.Scene();
-      skyScene.add(new THREE.Mesh(dome.geometry, dome.material));
-      env = { scene: skyScene, pmrem: new THREE.PMREMGenerator(renderer), target: null };
+      const mesh = new THREE.Mesh(dome.geometry, dome.material);
+      skyScene.add(mesh);
+      env = { scene: skyScene, mesh, pmrem: new THREE.PMREMGenerator(renderer), target: null };
     }
+    env.mesh.scale.copy(dome.scale);
     const galaxy = u.galaxy.value;
     u.galaxy.value = 0;
-    env.target = env.pmrem.fromScene(env.scene, 0, 1, A.dome * 1.2, { size: A.envSize, renderTarget: env.target });
+    env.target = env.pmrem.fromScene(env.scene, 0, 1, radius * 1.2, { size: A.envSize, renderTarget: env.target });
     u.galaxy.value = galaxy;
     return env.target.texture;
   }
@@ -290,6 +300,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
 
   return {
     dome, starfield, sun, sunDir, sunUniform: uSun, follow, environment, setLight, dispose,
+    setRadius, get radius() { return radius; },
     uniforms: u, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
   };
 }

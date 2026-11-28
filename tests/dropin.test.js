@@ -26,3 +26,23 @@ describe('test rig', () => {
     expect(rig.sky.environment(true)).toBe(rig.env);
   });
 });
+
+describe('sky fits the camera', () => {
+  it('fits the sky inside a near camera far plane', () => {
+    const { rig } = makeTestRig({ far: 1000 });
+    expect(rig.sky.radius).toBeCloseTo(900);
+    expect(rig.sky.dome.scale.x).toBeCloseTo(900 / 5000);
+    expect(rig.sky.starfield.uniforms.scale.value).toBeCloseTo(900 / 5000);
+  });
+  it('follows camera.far changes on the next update', () => {
+    const { rig, camera } = makeTestRig({ far: 1000 });
+    camera.far = 20000; camera.updateProjectionMatrix(); rig.update(1 / 60);
+    expect(rig.sky.radius).toBe(5000);
+    expect(rig.sky.dome.scale.x).toBe(1);
+  });
+  it('never writes camera.far', () => {
+    const { rig, camera } = makeTestRig({ far: 1000 });
+    rig.update(1 / 60);
+    expect(camera.far).toBe(1000);
+  });
+});

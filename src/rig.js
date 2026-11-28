@@ -210,6 +210,14 @@ export function createDirectedLighting(renderer, scene, camera, {
   }
 
   const sky = createSky(scene, renderer, skyConfig, quality);
+  // Keep the dome inside the game's far plane (camera.far is read, never written).
+  let fittedFar = null;
+  const fitSky = () => {
+    if (camera.far === fittedFar) return;
+    fittedFar = camera.far;
+    sky.setRadius(Math.min(sky.atmosphere.dome, 0.9 * camera.far));
+  };
+  fitSky();
   if (environment !== 'sky' && !(environment && environment.isTexture)) {
     throw new Error(`createDirectedLighting: environment must be 'sky' or a THREE.Texture, got ${String(environment)}. Pass environment: 'sky' for the built-in PMREM sky capture, or a loaded THREE.Texture to use your own.`);
   }
@@ -375,6 +383,7 @@ export function createDirectedLighting(renderer, scene, camera, {
         weather.update(daylight.hour);
         autoScaler.sample(frameMs, now);
       }
+      fitSky();
       sky.follow(target);
       if (raytracing) raytracing.update(sky.sunDir);
       if (autoExposure.enabled && !pathtraced) {
