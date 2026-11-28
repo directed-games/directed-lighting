@@ -69,7 +69,7 @@ await renderer.init();
 renderer.shadowMap.enabled = true; // the kit does not turn shadow maps on itself
 ```
 
-What it changes: `createRenderer` sets `shadowMap.enabled = true`, ACES tone mapping and device limits the kit's post needs (64 bytes of colour attachments per sample). Without `shadowMap.enabled` the kit's sun casts no shadows, and `rig.check()` does not report it.
+What it changes: `createRenderer` sets `shadowMap.enabled = true`, ACES tone mapping and device limits the kit's post needs (up to 48 bytes of colour attachments per sample; WebGPU's default is 32). The kit never turns shadow maps on itself, because that would also turn on the shadows of the game's own lights. Check item `renderer` fails when `shadowMap.enabled` is false while the kit has a sun, or when the device's limits are below what `post: 'kit'` needs.
 
 ### 2. Create the rig after the game's scene, camera and lights exist
 
@@ -164,7 +164,7 @@ renderer.setAnimationLoop(() => {
    npx directed-lighting check --url "http://localhost:5173/?dl-debug=1"
    ```
 
-   It opens the page in Chrome, waits for the rig and 60 frames, runs `rig.check()`, prints each `WARN` and `FAIL` with its fix, and saves `audit-out/still.png` and `audit-out/audit.json` (change the folder with `--out <dir>`). Look at `still.png` yourself. Exit codes: `0` pass; `1` a check or budget failed, or the page threw an error; `2` could not run (no browser driver, browser did not start, URL unreachable, no rig found, frames timed out, or reading the rig threw). It needs `playwright` (`npm i -D playwright`, then `npx playwright install chromium`), or `playwright-core` with Google Chrome installed. Chrome must support WebGPU. Other flags: `--wait-ms <n>`, `--frames-timeout-ms <n>`, `--headed`.
+   It opens the page in Chrome, waits for the rig and 60 frames, runs `rig.check()`, prints each `WARN` and `FAIL` with its fix, and saves `audit-out/still.png` and `audit-out/audit.json` (change the folder with `--out <dir>`). Look at `still.png` yourself. Exit codes: `0` pass; `1` a check or budget failed, or the page threw an error or logged a console error (WebGPU validation errors are logged, not thrown); `2` could not run (no browser driver, browser did not start, URL unreachable, no rig found, frames timed out, or reading the rig threw). It needs `playwright` (`npm i -D playwright`, then `npx playwright install chromium`), or `playwright-core` with Google Chrome installed. Chrome must support WebGPU. Other flags: `--wait-ms <n>`, `--frames-timeout-ms <n>`, `--headed`.
 4. Send the person the URL with `?dl-debug=1`. Tell them which key flips the kit on and off (for example `B`) and what to look at: the sky, the sun shadows, reflections on metal, and that the game's own lights still work.
 
 `rig.check()` passing does not prove the frame looks right. The person's review does.
@@ -352,6 +352,7 @@ While disabled:
 
 Every `rig.check()` item, in report order. Each carries a `fix` to apply as written.
 
+- `renderer` (fail): `renderer.shadowMap.enabled` is false while the kit has a sun (`sun: 'drive'` or `'add'`), so nothing gets sun shadows; or, with `post: 'kit'`, the WebGPU device's `maxColorAttachmentBytesPerSample` is below what the kit's scene pass writes, so WebGPU rejects the pipeline with console errors. Set `renderer.shadowMap.enabled = true` where the renderer is created, and create it with `createRenderer()` or with `requiredLimits: await queryAdapterLimits(undefined, 'high-performance')` (see step 1). The limits part is only checked in a browser.
 - `sky-radius` (fail): the far side of the sky dome (its radius plus its distance from the camera) reaches past 95% of `camera.far`, so the far plane clips the sky. If the dome is off-centre, `rig.update(dt)` is not running every frame after the camera moves; otherwise raise `camera.far` or shrink the dome as the fix says.
 - `environment` (fail): `scene.environment` is null while the rig is enabled, so materials get no sky light. Something cleared it after creation.
 - `foreign-lights-node` (fail): a game material has a `lightsNode` that leaves out a visible game light, so that light does not reach it. The kit never sets one on the game's materials; look for game code (or an older kit version) that does.
@@ -367,7 +368,7 @@ Every `rig.check()` item, in report order. Each carries a `fix` to apply as writ
 
 Other problems:
 
-- No sun shadows at all: `renderer.shadowMap.enabled` is false. Set it to true, or create the renderer with `createRenderer()`.
+- No sun shadows at all: run `rig.check()` and read `renderer`.
 - Black sky: run `rig.check()` and read `sky-radius`.
 - `npx directed-lighting check` exits `2` with "No directed-lighting rig found": the URL is missing `?dl-debug=1` and the rig was not created with `{ debug: true }`.
 - A game light seems dead after `adoptLights`: game code reads `light.intensity` and gets 0. Read `light.userData.directedLighting.intensity` instead, or release that light.

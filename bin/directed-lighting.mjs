@@ -28,7 +28,7 @@ Commands:
   themes                   List built-in art-directed Look Themes
   check [options]          Open a page in a real browser, run rig.check(), save a screenshot + audit.json
                            (requires playwright, or playwright-core with Google Chrome). Exits 1 when a check
-                           fails, 2 when no rig is found. The page must expose its rig: create it with
+                           fails or the page logs a console error or throws, 2 when no rig is found. The page must expose its rig: create it with
                            { debug: true } or open the page with ?dl-debug=1 in the URL.
     --url <url>            Target page URL (default: http://127.0.0.1:8785/?still=1)
     --out <dir>            Output directory for screenshot + audit.json (default: ./audit-out)
@@ -107,7 +107,16 @@ if (cmd === 'check') {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const errors = [];
+    const consoleErrors = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    // WebGPU validation errors (a pipeline the device's limits reject, for example) arrive as console
+    // errors, not page errors, and leave the frame broken. A missing favicon is the browser's, not the game's.
+    page.on('console', (m) => {
+      if (m.type() !== 'error') return;
+      const where = (m.location && m.location().url) || '';
+      if (/\/favicon\.ico$/.test(where)) return;
+      consoleErrors.push(m.text().replace(/\s+/g, ' ').slice(0, 300));
+    });
     try {
       await page.goto(url, { waitUntil: 'load' });
     } catch (err) {
@@ -166,11 +175,16 @@ if (cmd === 'check') {
     if (!report.check) console.error('directed-lighting check: window.__directedLighting has no check() function, so rig.check() was skipped; only draw-call and sampler budgets were checked. Fix: create the rig with { debug: true } (or open the page with ?dl-debug=1) to run every check.');
 
     await page.screenshot({ path: resolve(outDir, 'still.png') });
-    writeFileSync(resolve(outDir, 'audit.json'), JSON.stringify({ url, errors, report }, null, 2));
+    writeFileSync(resolve(outDir, 'audit.json'), JSON.stringify({ url, errors, consoleErrors, report }, null, 2));
 
     const failures = [];
     let draws, overSamplers;
     if (errors.length) failures.push(`Page errors: ${errors.join('; ')}`);
+    if (consoleErrors.length) {
+      const unique = [...new Set(consoleErrors)];
+      failures.push(`Console errors: ${unique.join('; ')}`);
+      console.log(`FAIL console: the page logged ${unique.length} distinct console error(s), e.g. "${unique[0]}". Cause: WebGPU validation errors (such as device limits the kit's passes need) and game errors are logged, not thrown. Fix: open the page in Chrome, read the console, and fix each error; for a WebGPU limit or shadow error, run rig.check() and apply the 'renderer' item's fix.`);
+    }
     const checkReport = report.check;
     if (checkReport) {
       // The rig's own check covers the budgets; print each problem with its fix.

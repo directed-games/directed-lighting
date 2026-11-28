@@ -1281,7 +1281,7 @@ describe('rig.check', () => {
   it('lists every item in table order, ok while nothing fails', () => {
     const { rig } = makeTestRig();
     const report = rig.check();
-    expect(report.items.map((i) => i.id)).toEqual(['sky-radius', 'environment', 'foreign-lights-node', 'actor-merged', 'sampler-budget',
+    expect(report.items.map((i) => i.id)).toEqual(['renderer', 'sky-radius', 'environment', 'foreign-lights-node', 'actor-merged', 'sampler-budget',
       'duplicate-sun', 'fill-doubled', 'render-loop', 'world-scale', 'pools', 'takeover', 'levels']);
     expect(report.ok).toBe(true);
     for (const i of report.items) {
@@ -1298,6 +1298,40 @@ describe('rig.check', () => {
     expect(set).not.toHaveBeenCalled(); expect(add).not.toHaveBeenCalled();
     expect(scene.children.length).toBe(children); expect(scene.environment).toBe(env);
     expect(wall.geometry.boundingBox).toBeNull();
+  });
+
+  const gbuffer = () => new URLSearchParams('g.ssgi=half-resolution&g.ssr=half-resolution');
+  it('passes renderer with shadow maps on and no readable device', () => {
+    const i = item(makeTestRig().rig, 'renderer');
+    expect(i.status).toBe('pass');
+  });
+  it('fails renderer when the kit sun casts shadows but renderer.shadowMap.enabled is false, and the fix clears it', () => {
+    const { rig, renderer } = makeTestRig({ shadowMapEnabled: false });
+    const i = item(rig, 'renderer');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/renderer\.shadowMap\.enabled = true/);
+    expect(i.fix).toMatch(/createRenderer\(\)/);
+    expect(rig.check().ok).toBe(false);
+    renderer.shadowMap.enabled = true;
+    expect(item(rig, 'renderer').status).toBe('pass');
+  });
+  it("passes renderer without shadow maps when sun: 'none' (no kit shadows to draw)", () => {
+    expect(item(makeTestRig({ shadowMapEnabled: false, sun: 'none' }).rig, 'renderer').status).toBe('pass');
+  });
+  it("fails renderer when post: 'kit' needs more colour attachment bytes than the device allows", () => {
+    // TRAA, SSGI and SSR: the scene pass writes output, velocity, normal, diffuseColor and metalrough, 5 x 8 bytes.
+    const { rig, renderer } = makeTestRig({ query: gbuffer(), deviceLimits: { maxColorAttachmentBytesPerSample: 32 } });
+    const i = item(rig, 'renderer');
+    expect(i.status).toBe('fail');
+    expect(i.message).toMatch(/maxColorAttachmentBytesPerSample/);
+    expect(i.fix).toMatch(/createRenderer\(\)/);
+    expect(i.fix).toMatch(/queryAdapterLimits\(undefined, 'high-performance'\)/);
+    renderer.backend.device.limits.maxColorAttachmentBytesPerSample = 64;
+    expect(item(rig, 'renderer').status).toBe('pass');
+  });
+  it("passes renderer limits that fit post: 'kit', and ignores them with post: 'node'", () => {
+    expect(item(makeTestRig({ deviceLimits: { maxColorAttachmentBytesPerSample: 64 } }).rig, 'renderer').status).toBe('pass');
+    expect(item(makeTestRig({ query: gbuffer(), post: 'node', deviceLimits: { maxColorAttachmentBytesPerSample: 32 } }).rig, 'renderer').status).toBe('pass');
   });
 
   it('passes sky-radius when the dome fits the far plane', () => {

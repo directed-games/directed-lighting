@@ -4,15 +4,36 @@
 // tests/render/dropin.test.mjs drive it through window.__dropin.
 //
 // URL options: far=<camera far plane> (default 2000, three's default), sun=drive|add|none,
-// post=kit|node|none (default kit).
+// post=kit|node|none (default kit), renderer=kit|plain|bare (default kit: createRenderer(); plain: the
+// game's own new THREE.WebGPURenderer() with the settings INTEGRATION.md step 1 gives it; bare: a
+// WebGPURenderer with none of them), console-error=1 (logs one console error, for the check command's test).
 import * as THREE from 'three/webgpu';
 import { pass } from 'three/tsl';
-import { createRenderer, createDirectedLighting } from '../src/index.js';
+import { createRenderer, createDirectedLighting, queryAdapterLimits } from '../src/index.js';
 
 const params = new URLSearchParams(location.search);
 const far = Number(params.get('far') || 2000);
 const sun = params.get('sun') || undefined;
 const post = params.get('post') || 'kit';
+const rendererKind = params.get('renderer') || 'kit';
+
+/** The renderer a game would have: the kit's, its own with INTEGRATION.md's settings, or its own bare one. */
+async function makeRenderer() {
+  if (rendererKind === 'kit') return (await createRenderer()).renderer;
+  if (rendererKind === 'plain') {
+    const renderer = new THREE.WebGPURenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      requiredLimits: await queryAdapterLimits(undefined, 'high-performance'),
+    });
+    await renderer.init();
+    renderer.shadowMap.enabled = true;
+    return renderer;
+  }
+  const renderer = new THREE.WebGPURenderer({ antialias: true });
+  await renderer.init();
+  return renderer;
+}
 
 try {
   await start();
@@ -22,7 +43,7 @@ try {
 }
 
 async function start() {
-  const { renderer } = await createRenderer();
+  const renderer = await makeRenderer();
   renderer.setPixelRatio(1);
   renderer.setSize(innerWidth, innerHeight);
   document.body.appendChild(renderer.domElement);
@@ -88,6 +109,8 @@ async function start() {
     if (pipeline) pipeline.render();
     else rig.render();
   });
+
+  if (params.get('console-error') === '1') console.error('dropin: a console error logged on purpose (console-error=1)');
 
   window.__dropin = {
     rig,

@@ -21,6 +21,40 @@ function materialsOf(mesh) {
   return (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).filter(Boolean);
 }
 
+// Every scene pass target is a half-float RGBA texture: 8 bytes per sample.
+const BYTES_PER_TARGET = 8;
+
+/** Colour attachment bytes per sample the kit's scene pass writes, or 0 when the kit renders no frame. */
+function sceneAttachmentBytes(rig) {
+  const scenePass = rig.post && rig.post.scenePass;
+  if (!scenePass) return 0;
+  const mrt = typeof scenePass.getMRT === 'function' ? scenePass.getMRT() : null;
+  const targets = mrt && mrt.outputNodes ? Object.keys(mrt.outputNodes).length : 1;
+  return targets * BYTES_PER_TARGET;
+}
+
+function checkRenderer(rig) {
+  const { renderer } = rig;
+  const fixLimits = 'Create the renderer with createRenderer() from directed-lighting, or pass requiredLimits: await queryAdapterLimits(undefined, \'high-performance\') together with powerPreference: \'high-performance\' to new THREE.WebGPURenderer({ ... }) before renderer.init().';
+  if (rig.sunSource !== 'none' && !(renderer.shadowMap && renderer.shadowMap.enabled)) {
+    return flag('renderer', 'fail',
+      `renderer.shadowMap.enabled is false, so the kit's sun (${rig.sunSource === 'game' ? 'the game\'s driven DirectionalLight' : 'its own DirectionalLight'}) casts no shadows on anything.`,
+      'Set renderer.shadowMap.enabled = true where the game creates its renderer, before the first render, or create the renderer with createRenderer() from directed-lighting.');
+  }
+  // Only a real WebGPU device can be read; in Node or with a stub renderer the limits part passes.
+  const device = renderer.backend && renderer.backend.device;
+  const limit = device && device.limits ? device.limits.maxColorAttachmentBytesPerSample : undefined;
+  const need = rig.postMode === 'kit' ? sceneAttachmentBytes(rig) : 0;
+  if (typeof limit === 'number' && need > limit) {
+    return flag('renderer', 'fail',
+      `The kit's scene pass writes ${need / BYTES_PER_TARGET} colour targets (${need} bytes per sample), over this device's maxColorAttachmentBytesPerSample of ${limit}, so WebGPU rejects the kit's render pipeline (console errors, no kit frame).`,
+      fixLimits);
+  }
+  const shadows = rig.sunSource === 'none' ? 'No kit sun, so shadow maps are not needed' : 'renderer.shadowMap.enabled is true';
+  const limits = typeof limit !== 'number' ? 'the device limits are not readable here' : (need ? `the scene pass (${need} bytes per sample) fits maxColorAttachmentBytesPerSample ${limit}` : 'the kit renders no scene pass of its own');
+  return pass('renderer', `${shadows}; ${limits}.`);
+}
+
 function checkSkyRadius(rig) {
   const radius = rig.sky.radius, far = rig.camera.far;
   // The dome's far side is radius + offset from the camera. Read from matrixWorld, so nothing is updated here.
@@ -205,6 +239,7 @@ const round = (v) => Math.round(v * 100) / 100;
 /** Runs every integration check on `rig` (read-only) and returns `{ ok, items }`; ok is false only when an item fails. */
 export function runChecks(rig) {
   const items = [
+    checkRenderer(rig),
     checkSkyRadius(rig),
     checkEnvironment(rig),
     checkForeignLightsNode(rig),

@@ -152,7 +152,12 @@ test('rig.check() passes and the check command exits 0', async () => {
   } finally {
     await opened.page.close();
   }
-  const url = `${harnessOrigin()}/dropin.html?far=1000`;
+  const result = await runCheckCommand(`${harnessOrigin()}/dropin.html?far=1000`);
+  assert.equal(result.code, 0, `directed-lighting check ${result.outcome}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+});
+
+/** Runs `directed-lighting check` against `url` and resolves with its exit code and output. */
+async function runCheckCommand(url) {
   const outDir = mkdtempSync(join(tmpdir(), 'dropin-check-'));
   const result = await new Promise((done) => {
     execFile(process.execPath, [resolve(ROOT, 'bin/directed-lighting.mjs'), 'check', '--url', url, '--out', outDir], { cwd: ROOT, timeout: 120_000 }, (error, stdout, stderr) => {
@@ -161,7 +166,39 @@ test('rig.check() passes and the check command exits 0', async () => {
     });
   });
   rmSync(outDir, { recursive: true, force: true });
-  assert.equal(result.code, 0, `directed-lighting check ${result.outcome}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  return result;
+}
+
+test("the game's own WebGPURenderer with INTEGRATION.md's settings passes rig.check() and renders cleanly", async () => {
+  const opened = await openDropIn('renderer=plain&far=1000');
+  try {
+    const report = await opened.page.evaluate(() => window.__directedLighting.check());
+    const failing = report.items.filter((i) => i.status === 'fail');
+    assert.equal(report.ok, true, `rig.check() failed: ${JSON.stringify(failing, null, 2)}`);
+    assert.equal(report.items.find((i) => i.id === 'renderer').status, 'pass');
+    const sky = await regionLuma(opened.page, SKY);
+    assert.ok(sky > SKY_MIN, `with the plain renderer the top of the frame has mean luma ${sky.toFixed(1)} (want > ${SKY_MIN})`);
+    assert.deepEqual(await settledProblems(opened), []);
+  } finally {
+    await opened.page.close();
+  }
+});
+
+test('a bare WebGPURenderer without shadow maps fails the renderer check with the fix', async () => {
+  const opened = await openDropIn('renderer=bare');
+  try {
+    const item = await opened.page.evaluate(() => window.__directedLighting.check().items.find((i) => i.id === 'renderer'));
+    assert.equal(item.status, 'fail', JSON.stringify(item));
+    assert.match(item.fix, /renderer\.shadowMap\.enabled = true/);
+  } finally {
+    await opened.page.close();
+  }
+});
+
+test('the check command fails on a console error, naming it', async () => {
+  const result = await runCheckCommand(`${harnessOrigin()}/dropin.html?far=1000&console-error=1`);
+  assert.equal(result.code, 1, `directed-lighting check ${result.outcome} (want 1).\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stdout, /a console error logged on purpose/);
 });
 
 test('setEnabled toggles after the first render and comes back to the kit frame', async () => {

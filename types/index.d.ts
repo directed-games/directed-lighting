@@ -803,7 +803,7 @@ export interface DirectedLightingRig {
   [key: string]: any;
 }
 export type CheckId =
-  | 'sky-radius' | 'environment' | 'foreign-lights-node' | 'actor-merged' | 'sampler-budget' | 'duplicate-sun'
+  | 'renderer' | 'sky-radius' | 'environment' | 'foreign-lights-node' | 'actor-merged' | 'sampler-budget' | 'duplicate-sun'
   | 'fill-doubled' | 'render-loop' | 'world-scale' | 'pools' | 'takeover' | 'levels';
 export interface CheckItem {
   id: CheckId;

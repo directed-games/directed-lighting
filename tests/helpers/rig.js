@@ -9,13 +9,18 @@ export function makeTestRig({
   rendererExposure = 1,
   environment = null,
   query = null,
+  // A renderer set up as INTEGRATION.md step 1 says; pass false to model one without shadow maps.
+  shadowMapEnabled = true,
+  // WebGPU device limits, as renderer.backend.device.limits; null models Node (no device to read).
+  deviceLimits = null,
   ...options
 } = {}) {
   const renderer = {
     contextNode: null,
     toneMapping: rendererToneMapping,
     toneMappingExposure: rendererExposure,
-    shadowMap: {},
+    shadowMap: { enabled: shadowMapEnabled },
+    ...(deviceLimits ? { backend: { isWebGPUBackend: true, device: { limits: deviceLimits } } } : {}),
     domElement: { width: 1280, height: 720 },
     info: { render: {}, memory: {} },
     getDrawingBufferSize(v) { return v.set(1280, 720); },
