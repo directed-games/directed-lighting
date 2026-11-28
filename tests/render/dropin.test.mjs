@@ -157,10 +157,10 @@ test('rig.check() passes and the check command exits 0', async () => {
 });
 
 /** Runs `directed-lighting check` against `url` and resolves with its exit code and output. */
-async function runCheckCommand(url) {
+async function runCheckCommand(url, extraArgs = []) {
   const outDir = mkdtempSync(join(tmpdir(), 'dropin-check-'));
   const result = await new Promise((done) => {
-    execFile(process.execPath, [resolve(ROOT, 'bin/directed-lighting.mjs'), 'check', '--url', url, '--out', outDir], { cwd: ROOT, timeout: 120_000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [resolve(ROOT, 'bin/directed-lighting.mjs'), 'check', '--url', url, '--out', outDir, ...extraArgs], { cwd: ROOT, timeout: 120_000 }, (error, stdout, stderr) => {
       const code = error ? (error.code ?? error.signal) : 0;
       done({ code, outcome: error && error.killed ? 'timed out after 120 s' : `exited ${code}`, stdout, stderr });
     });
@@ -195,10 +195,19 @@ test('a bare WebGPURenderer without shadow maps fails the renderer check with th
   }
 });
 
-test('the check command fails on a console error, naming it', async () => {
+test('the check command fails on a WebGPU/lighting console error, naming it', async () => {
   const result = await runCheckCommand(`${harnessOrigin()}/dropin.html?far=1000&console-error=1`);
   assert.equal(result.code, 1, `directed-lighting check ${result.outcome} (want 1).\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
   assert.match(result.stdout, /a console error logged on purpose/);
+});
+
+test('the check command ignores unrelated console errors unless --strict-console is passed', async () => {
+  const url = `${harnessOrigin()}/dropin.html?far=1000&other-console-error=1`;
+  const relaxed = await runCheckCommand(url);
+  assert.equal(relaxed.code, 0, `directed-lighting check ${relaxed.outcome} (want 0).\nstdout:\n${relaxed.stdout}\nstderr:\n${relaxed.stderr}`);
+  assert.match(relaxed.stdout, /WARN console:.*analytics: failed to send telemetry/);
+  const strict = await runCheckCommand(url, ['--strict-console']);
+  assert.equal(strict.code, 1, `directed-lighting check --strict-console ${strict.outcome} (want 1).\nstdout:\n${strict.stdout}\nstderr:\n${strict.stderr}`);
 });
 
 test('setEnabled toggles after the first render and comes back to the kit frame', async () => {

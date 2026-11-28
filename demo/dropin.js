@@ -110,7 +110,8 @@ async function start() {
     else rig.render();
   });
 
-  if (params.get('console-error') === '1') console.error('dropin: a console error logged on purpose (console-error=1)');
+  if (params.get('console-error') === '1') console.error('WebGPU validation error: a console error logged on purpose (console-error=1)');
+  if (params.get('other-console-error') === '1') console.error('analytics: failed to send telemetry (other-console-error=1)');
 
   window.__dropin = {
     rig,

@@ -164,7 +164,7 @@ renderer.setAnimationLoop(() => {
    npx directed-lighting check --url "http://localhost:5173/?dl-debug=1"
    ```
 
-   It opens the page in Chrome, waits for the rig and 60 frames, runs `rig.check()`, prints each `WARN` and `FAIL` with its fix, and saves `audit-out/still.png` and `audit-out/audit.json` (change the folder with `--out <dir>`). Look at `still.png` yourself. Exit codes: `0` pass; `1` a check or budget failed, or the page threw an error or logged a console error (WebGPU validation errors are logged, not thrown); `2` could not run (no browser driver, browser did not start, URL unreachable, no rig found, frames timed out, or reading the rig threw). It needs `playwright` (`npm i -D playwright`, then `npx playwright install chromium`), or `playwright-core` with Google Chrome installed. Chrome must support WebGPU. Other flags: `--wait-ms <n>`, `--frames-timeout-ms <n>`, `--headed`.
+   It opens the page in Chrome, waits for the rig and 60 frames, runs `rig.check()`, prints each `WARN` and `FAIL` with its fix, and saves `audit-out/still.png` and `audit-out/audit.json` (change the folder with `--out <dir>`). Look at `still.png` yourself. Exit codes: `0` pass; `1` a check or budget failed, or the page threw an error or logged a WebGPU/Three.js/lighting console error (WebGPU validation errors are logged, not thrown; unrelated console errors are printed as warnings unless `--strict-console` is passed); `2` could not run (no browser driver, browser did not start, URL unreachable, no rig found, frames timed out, or reading the rig threw). It needs `playwright` (`npm i -D playwright`, then `npx playwright install chromium`), or `playwright-core` with Google Chrome installed. Chrome must support WebGPU. Other flags: `--wait-ms <n>`, `--frames-timeout-ms <n>`, `--strict-console`, `--headed`.
 4. Send the person the URL with `?dl-debug=1`. Tell them which key flips the kit on and off (for example `B`) and what to look at: the sky, the sun shadows, reflections on metal, and that the game's own lights still work.
 
 `rig.check()` passing does not prove the frame looks right. The person's review does.
@@ -258,7 +258,7 @@ Verify: check item `environment` fails when `scene.environment` is null while th
 
 ### `autoShadows`
 
-Default `true`: on the first update and every 60th after, the game's new meshes with any non-transparent material get `castShadow` and `receiveShadow`. A mesh skipped because every material was transparent is tested again on later scans. A mesh the game removes from the scene is dropped from `rig.ledger` on the next scan (unless it belongs to a level), so spawned and destroyed objects are not kept alive; one added back later keeps the flags it had. Pass `autoShadows: false` when the game sets its own shadow flags.
+Default `true`: on the first update and every 60th after, the game's new meshes with any non-transparent material get `castShadow` and `receiveShadow`. A mesh skipped because every material was transparent is tested again on later scans. A mesh the game removes from the scene is restored to its original materials and shadow flags and dropped from `rig.ledger` on the next scan (unless it belongs to a level), so spawned and destroyed objects are not kept alive and one re-added later never gets stuck with kit materials or shadow flags. Pass `autoShadows: false` when the game sets its own shadow flags.
 
 Verify: no check item covers it. Read `mesh.castShadow` on a few game meshes.
 

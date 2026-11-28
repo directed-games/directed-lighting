@@ -56,6 +56,7 @@ function checkRenderer(rig) {
 }
 
 function checkSkyRadius(rig) {
+  if (!rig.enabled) return pass('sky-radius', 'The rig is disabled, so the sky dome is hidden and is not checked.');
   const radius = rig.sky.radius, far = rig.camera.far;
   // The dome's far side is radius + offset from the camera. Read from matrixWorld, so nothing is updated here.
   const eye = new THREE.Vector3().setFromMatrixPosition(rig.camera.matrixWorld);
@@ -87,8 +88,8 @@ function checkForeignLightsNode(rig) {
   const { scene, owned } = rig;
   const gameLights = [];
   scene.traverse((o) => {
-    // Adopted lights read 0 and are drawn by the kit's pools, so a lightsNode may leave them out.
-    if (o.isLight && !owned.has(o) && shown(o) && !rig.isAdopted(o)) gameLights.push(o);
+    // Adopted lights read 0 while enabled and are drawn by the kit's pools, so a lightsNode may leave them out.
+    if (o.isLight && !owned.has(o) && shown(o) && !(rig.enabled && rig.isAdopted(o))) gameLights.push(o);
   });
   const bad = new Map(), seen = new Set();
   scene.traverse((o) => {

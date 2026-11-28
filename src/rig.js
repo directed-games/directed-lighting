@@ -154,8 +154,10 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
   const ledger = rig && rig.ledger;
   const write = (target, key, value) => {
     if (target[key] === value) return;
-    if (ledger) ledger.set(target, key, value);
-    else target[key] = value;
+    if (ledger) {
+      ledger.set(target, key, value);
+      if (rig && !rig.enabled) target[key] = ledger.original(target, key);
+    } else target[key] = value;
   };
 
   root.updateMatrixWorld(true);
@@ -373,6 +375,9 @@ export function createDirectedLighting(renderer, scene, camera, {
   if (postMode === 'node') applyTone(renderer, toneName, postConfig, ledger);
   // Shared by every rig.outputNode() graph and by looks, so grade changes reach all of them.
   const nodeGrade = postMode === 'node' ? createPostGrade(postConfig) : null;
+  const postNodes = [];
+  // Kit materials created by rig.adoptMaterials (disposed when a mesh leaves the scene or on rig.dispose()).
+  const adoptedMaterials = new Set();
   // 1 while the rig is enabled, 0 while setEnabled(false): every outputNode() graph mixes on it.
   const enabledFactor = postMode === 'node' ? uniform(1).setName('directedLightingEnabled') : null;
   // The post looks read and write: the kit's post, or the node graphs' shared grade uniforms.
@@ -493,9 +498,17 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (present.has(o)) continue;
       // A level's meshes keep their records until removeLevel (which forgets them), even out of the scene.
       if (roots.some((r) => isUnder(o, r))) continue;
-      ledger.forget(o);
-      ledger.forget(o.userData);
-      if (Array.isArray(o.material)) ledger.forget(o.material);
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      const orphanMats = mats.filter((m) => m && adoptedMaterials.has(m));
+      // Write original values back before forgetting, so a mesh the game re-adds later does not keep kit
+      // materials or shadow flags even after setEnabled(false) or dispose().
+      if (Array.isArray(o.material)) ledger.restore(o.material);
+      ledger.restore(o);
+      ledger.restore(o.userData);
+      for (const m of orphanMats) {
+        adoptedMaterials.delete(m);
+        m.dispose();
+      }
       shadowSeen.delete(o);
     }
     tracked.clear();
@@ -854,7 +867,9 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (autoShadows && root && root.traverse) {
         root.traverse((o) => { if (o.isMesh && !owned.has(o) && !shadowSeen.has(o)) giveShadows(o); });
       }
-      return adoptMaterials(gltfOrRoot, { context: ctx, sunDir: sky.sunDir, ledger, enabled: () => enabled, scene, owned, ...opts });
+      const result = adoptMaterials(gltfOrRoot, { context: ctx, sunDir: sky.sunDir, ledger, enabled: () => enabled, scene, owned, ...opts });
+      for (const u of result.upgraded) adoptedMaterials.add(u.to);
+      return result;
     },
 
     applyLook(presetOrId) {
@@ -877,12 +892,14 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (!colorNode || !colorNode.isNode) {
         throw new Error(`rig.outputNode: expected a TSL node for the scene colour, got ${String(colorNode)}. Cause: a texture or plain value was passed. Fix: pass your scene pass colour, e.g. rig.outputNode(pass(scene, camera).getTextureNode('output')).`);
       }
-      const graded = createPostNode(colorNode, quality, {
+      const built = createPostNode(colorNode, quality, {
         config: postConfig,
         context: ctx,
         gradeAmount: nodeGrade.gradeAmount,
         customLut: nodeGrade.customLut,
-      }).node;
+      });
+      postNodes.push(built);
+      const graded = built.node;
       // While disabled, the game's own output, as a pipeline with outputColorTransform would draw it: the
       // live renderer tone mapping, exposure and output colour space, which the revert gave back to the game.
       const before = renderOutput(colorNode, null, null);
@@ -1076,11 +1093,16 @@ export function createDirectedLighting(renderer, scene, camera, {
       adopter.release();
       debugViews.dispose();
       if (post) { post.dispose(); post = null; }
+      for (const pn of postNodes) pn.dispose();
+      postNodes.length = 0;
       if (nodeGrade) nodeGrade.dispose();
       if (mirror && mirror.dispose) mirror.dispose();
       if (dust) dust.dispose();
       if (contact) contact.dispose();
       sky.dispose();
+      // Materials created by adoptMaterials (game meshes were already restored by ledger.revert() or while disabled).
+      for (const m of adoptedMaterials) m.dispose();
+      adoptedMaterials.clear();
       // Everything left that the kit added (sky, stars, sun, pools, proxies, contact mesh, sun target).
       for (const o of owned) {
         o.removeFromParent();
@@ -1090,6 +1112,8 @@ export function createDirectedLighting(renderer, scene, camera, {
       }
       owned.clear();
       hidden.clear();
+      tracked.clear();
+      pendingActors.length = 0;
       if (globalThis.__directedLighting === rig) delete globalThis.__directedLighting;
     },
   };

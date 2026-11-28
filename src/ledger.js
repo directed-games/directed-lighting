@@ -9,7 +9,9 @@
  *   reapply(): void,
  *   has(target: object, key: string): boolean,
  *   original(target: object, key: string): any,
- *   forget(target: object): void,
+ *   value(target: object, key: string): any,
+ *   forget(target: object, key?: string): void,
+ *   restore(target: object): void,
  * }}
  */
 export function createLedger() {
@@ -56,12 +58,41 @@ export function createLedger() {
     return rec ? rec.original : undefined;
   }
 
-  // Drops every record for `target` (and every entry added with that `target`) without restoring
-  // anything, so an unloaded object is not kept alive.
-  function forget(target) {
+  function value(target, key) {
+    const keys = records.get(target);
+    const rec = keys && keys.get(key);
+    return rec ? rec.value : undefined;
+  }
+
+  // Drops every record for `target` (or only `key` when given) without restoring anything, so an
+  // unloaded object is not kept alive. When `key` is omitted, custom entries for `target` drop too.
+  function forget(target, key) {
+    if (key !== undefined) {
+      const keys = records.get(target);
+      if (keys) {
+        keys.delete(key);
+        if (!keys.size) records.delete(target);
+      }
+      return;
+    }
     records.delete(target);
     for (let i = entries.length - 1; i >= 0; i--) if (entries[i].target === target) entries.splice(i, 1);
   }
 
-  return { set, add, revert, reapply, has, original, forget };
+  // Writes back every recorded original value on `target` (and reverts custom entries for it),
+  // then forgets `target` so future revert/reapply calls no longer touch it.
+  function restore(target) {
+    const keys = records.get(target);
+    if (keys) {
+      for (const [key, rec] of keys) target[key] = rec.original;
+      records.delete(target);
+    }
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].target !== target) continue;
+      entries[i].revert();
+      entries.splice(i, 1);
+    }
+  }
+
+  return { set, add, revert, reapply, has, original, value, forget, restore };
 }

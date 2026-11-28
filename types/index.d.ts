@@ -686,8 +686,12 @@ export interface Ledger {
   reapply(): void;
   has(target: object, key: string): boolean;
   original(target: object, key: string): any;
-  /** Drops every record (and every entry added with that `target`) without restoring it; revert and reapply no longer touch it. */
-  forget(target: object): void;
+  /** Current recorded kit value for `(target, key)`, or undefined. */
+  value(target: object, key: string): any;
+  /** Drops every record for `target` (or only `key` when given) without restoring it; revert and reapply no longer touch it. */
+  forget(target: object, key?: string): void;
+  /** Restores every recorded original value (and reverts custom entries) on `target`, then forgets it. */
+  restore(target: object): void;
 }
 export function createLedger(): Ledger;
 export interface DirectedLightingRig {

@@ -318,6 +318,11 @@ export function adoptMaterials(gltfOrRoot, {
   // mesh -> slot -> kind upgraded in this call
   const touched = new Map();
   for (const { mesh, slot, material: from, kind } of detectMaterials(root, { patterns, kinds, owned })) {
+    // While disabled the mesh still holds the game's original material; skip slots already upgraded in the ledger.
+    const recorded = ledger && typeof ledger.value === 'function'
+      ? (Array.isArray(mesh.material) ? ledger.value(mesh.material, slot) : ledger.value(mesh, 'material'))
+      : null;
+    if (recorded && isKitMaterial(recorded)) continue;
     if (kind === 'foliage' && !from.map) {
       out.skipped.push({ mesh, slot, reason: 'no map' });
       const tag = from.userData && from.userData.directedLighting;
@@ -344,9 +349,16 @@ export function adoptMaterials(gltfOrRoot, {
   }
 
   for (const [mesh, upgradedNow] of touched) {
-    // While disabled the slots hold the game's materials, so this call's upgrades are looked up by slot.
-    const slots = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    const kindsNow = slots.map((m, i) => upgradedNow.get(i) || kitMaterials.get(m));
+    // While disabled the slots hold the game's materials, so look up this call's and any earlier ledger upgrades.
+    const isArr = Array.isArray(mesh.material);
+    const slots = isArr ? mesh.material : [mesh.material];
+    const kindsNow = slots.map((m, i) => {
+      if (upgradedNow.has(i)) return upgradedNow.get(i);
+      const pending = ledger && typeof ledger.value === 'function'
+        ? (isArr ? ledger.value(mesh.material, i) : ledger.value(mesh, 'material'))
+        : null;
+      return kitMaterials.get(pending || m);
+    });
     if (kindsNow.every((k) => k === 'glass' || k === 'water')) write(mesh, 'castShadow', false);
     else if (kindsNow.includes('foliage')) write(mesh, 'castShadow', true);
     write(mesh, 'receiveShadow', true);

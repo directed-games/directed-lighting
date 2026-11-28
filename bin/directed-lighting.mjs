@@ -3,10 +3,41 @@
 //   npx directed-lighting validate <look.json>       Validate a Look Preset JSON file
 //   npx directed-lighting themes                     List built-in Look Themes
 //   npx directed-lighting check --url <url> [...]    Run headless Playwright WebGPU audit & capture
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { LOOK_THEMES, validateLookPreset } from '../src/presets.js';
 
+// Console errors that point to WebGPU, Dawn, Three.js rendering, TSL shaders, or directed-lighting.
+// Unrelated game/app console errors (analytics, auth, audio, API 404s) are reported as warnings
+// unless --strict-console is passed.
+const LIGHTING_CONSOLE_TEXT = /\b(webgpu|wgpu|wgsl|gpu(?:device|pipeline|renderpipeline|computepipeline|shadermodule|canvas|buffer|texture|sampler|commandencoder|renderpass|bindgroup|adapter|queue|validationerror|outofmemoryerror|internalerror|devicelostinfo)|validation error|shader module|shadermodule|renderpipeline|computepipeline|renderpassencoder|commandbuffer|commandencoder|bindgroup|pipelinelayout|color attachment|maxcolorattachmentbytespersample|maxsamplerspershaderstage|sampled textures|number of samplers|per stage|while validating|while encoding|parsing wgsl|binding size|bind group|pipeline layout|device lost|three\.|webgpurenderer|nodematerial|nodebuilder|tsl|shadowmap|rendertarget|postprocessing|pmrem|cubecamera|directed-lighting)\b/i;
+const LIGHTING_CONSOLE_URL = /(?:^|\/)(?:directed-lighting\/src\/|three(?:\/|[_.-]))/i;
+
+/**
+ * Returns true when a browser `console.error` message (or its source URL) is related to WebGPU,
+ * Three.js rendering/shaders, or directed-lighting itself.
+ */
+export function isLightingConsoleError(text = '', url = '') {
+  if (LIGHTING_CONSOLE_TEXT.test(String(text))) return true;
+  if (url && LIGHTING_CONSOLE_URL.test(String(url))) return true;
+  return false;
+}
+
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return false;
+  }
+}
+
+if (isExecutedDirectly()) {
+await main();
+}
+
+async function main() {
 const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
@@ -28,7 +59,7 @@ Commands:
   themes                   List built-in art-directed Look Themes
   check [options]          Open a page in a real browser, run rig.check(), save a screenshot + audit.json
                            (requires playwright, or playwright-core with Google Chrome). Exits 1 when a check
-                           fails or the page logs a console error or throws, 2 when no rig is found. The page must expose its rig: create it with
+                           fails or the page logs a WebGPU/Three.js/lighting console error or throws, 2 when no rig is found. The page must expose its rig: create it with
                            { debug: true } or open the page with ?dl-debug=1 in the URL.
     --url <url>            Target page URL (default: http://127.0.0.1:8785/?still=1)
     --out <dir>            Output directory for screenshot + audit.json (default: ./audit-out)
@@ -36,6 +67,7 @@ Commands:
     --max-samplers <n>     Fail if any material exceeds N WebGPU samplers (default: 16; same)
     --wait-ms <n>          Extra settle time in ms after the rig and 60 frames are ready (default: 0)
     --frames-timeout-ms <n>  Give up if 60 frames do not render in N ms (default: 30000)
+    --strict-console       Fail on every console.error, including ones unrelated to WebGPU/lighting
   Exit codes: 0 pass; 1 a check or budget failed, or the page threw an error; 2 could not run (no
   browser driver, browser launch failed, URL unreachable, no rig found, frames timed out, or reading
   the rig threw).
@@ -80,6 +112,7 @@ if (cmd === 'check') {
   const maxSamplers = Number(flag('--max-samplers', 16));
   const waitMs = Number(flag('--wait-ms', 0));
   const framesTimeoutMs = Number(flag('--frames-timeout-ms', 30_000));
+  const strictConsole = hasFlag('--strict-console');
 
   // `playwright` first (bundles its own Chromium); else `playwright-core` driving installed Google Chrome.
   let chromium;
@@ -108,14 +141,18 @@ if (cmd === 'check') {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const errors = [];
     const consoleErrors = [];
+    const otherConsoleErrors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     // WebGPU validation errors (a pipeline the device's limits reject, for example) arrive as console
-    // errors, not page errors, and leave the frame broken. A missing favicon is the browser's, not the game's.
+    // errors, not page errors, and leave the frame broken. Unrelated game/app console errors are
+    // logged as warnings unless --strict-console is set. A missing favicon is the browser's, not the game's.
     page.on('console', (m) => {
       if (m.type() !== 'error') return;
       const where = (m.location && m.location().url) || '';
       if (/\/favicon\.ico$/.test(where)) return;
-      consoleErrors.push(m.text().replace(/\s+/g, ' ').slice(0, 300));
+      const text = m.text().replace(/\s+/g, ' ').slice(0, 300);
+      if (strictConsole || isLightingConsoleError(text, where)) consoleErrors.push(text);
+      else otherConsoleErrors.push(text);
     });
     try {
       await page.goto(url, { waitUntil: 'load' });
@@ -175,7 +212,7 @@ if (cmd === 'check') {
     if (!report.check) console.error('directed-lighting check: window.__directedLighting has no check() function, so rig.check() was skipped; only draw-call and sampler budgets were checked. Fix: create the rig with { debug: true } (or open the page with ?dl-debug=1) to run every check.');
 
     await page.screenshot({ path: resolve(outDir, 'still.png') });
-    writeFileSync(resolve(outDir, 'audit.json'), JSON.stringify({ url, errors, consoleErrors, report }, null, 2));
+    writeFileSync(resolve(outDir, 'audit.json'), JSON.stringify({ url, errors, consoleErrors, otherConsoleErrors, report }, null, 2));
 
     const failures = [];
     let draws, overSamplers;
@@ -183,7 +220,11 @@ if (cmd === 'check') {
     if (consoleErrors.length) {
       const unique = [...new Set(consoleErrors)];
       failures.push(`Console errors: ${unique.join('; ')}`);
-      console.log(`FAIL console: the page logged ${unique.length} distinct console error(s), e.g. "${unique[0]}". Cause: WebGPU validation errors (such as device limits the kit's passes need) and game errors are logged, not thrown. Fix: open the page in Chrome, read the console, and fix each error; for a WebGPU limit or shadow error, run rig.check() and apply the 'renderer' item's fix.`);
+      console.log(`FAIL console: the page logged ${unique.length} distinct lighting/WebGPU console error(s), e.g. "${unique[0]}". Cause: WebGPU validation errors (such as device limits the kit's passes need) and shader/renderer errors are logged, not thrown. Fix: open the page in Chrome, read the console, and fix each error; for a WebGPU limit or shadow error, run rig.check() and apply the 'renderer' item's fix.`);
+    }
+    if (otherConsoleErrors.length) {
+      const uniqueOther = [...new Set(otherConsoleErrors)];
+      console.log(`WARN console: ignored ${uniqueOther.length} console error(s) unrelated to lighting/WebGPU, e.g. "${uniqueOther[0]}". Pass --strict-console to fail on every console error.`);
     }
     const checkReport = report.check;
     if (checkReport) {
@@ -210,3 +251,4 @@ if (cmd === 'check') {
 
 console.error(`Unknown command: ${cmd}. Run \`directed-lighting --help\`.`);
 process.exit(2);
+}

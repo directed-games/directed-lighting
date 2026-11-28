@@ -104,12 +104,14 @@ export function createLevels({
     }
     built.delete(root);
     if (unload && ledger) {
-      // A mesh another level still holds (overlapping roots) keeps its records.
+      // A mesh another level still holds (overlapping roots) keeps its records. Forget only the shadow
+      // merge keys this level owns so adoptMaterials swaps and receiveShadow still revert cleanly.
       const kept = new Set();
       for (const other of built.values()) for (const m of other.meshes) kept.add(m);
       for (const mesh of level.meshes) {
         if (kept.has(mesh)) continue;
-        ledger.forget(mesh); ledger.forget(mesh.userData);
+        ledger.forget(mesh, 'castShadow');
+        ledger.forget(mesh.userData, 'mergedShadow');
       }
     }
   }

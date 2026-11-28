@@ -130,10 +130,15 @@ export function displayOf(colour, gradeAmount = uniform(POST.grade.intensity), {
   config = POST,
   customLut = null,
   context: ctx = defaultContext,
+  ownedTextures = null,
 } = {}) {
   let display = renderOutput(colour);
   const names = Object.keys(config.grades);
-  const graded = names.map((name) => lut3D(display, texture3D(makeGradeLUT(config.grades[name], config.grade.size)), config.grade.size, gradeAmount).rgb);
+  const graded = names.map((name) => {
+    const lutTex = makeGradeLUT(config.grades[name], config.grade.size);
+    if (ownedTextures) ownedTextures.push(lutTex);
+    return lut3D(display, texture3D(lutTex), config.grade.size, gradeAmount).rgb;
+  });
   let rgb = graded.reduce((sum, g, i) => {
     const part = g.mul(ctx.hourly.grades.element(i));
     return sum ? sum.add(part) : part;
@@ -262,8 +267,14 @@ export function createPostGrade(configOverrides = null) {
 
 function buildPostNode(colorNode, quality, P, ctx, amount, lut, ownsLut) {
   let colour = colorNode;
-  if (quality.bloom) colour = addBloom(colour, P, ctx).colour;
-  let node = displayOf(colour, amount, { config: P, customLut: lut, context: ctx });
+  let bloomPass = null;
+  if (quality.bloom) {
+    const b = addBloom(colour, P, ctx);
+    colour = b.colour;
+    bloomPass = b.bloomPass;
+  }
+  const ownedTextures = [];
+  let node = displayOf(colour, amount, { config: P, customLut: lut, context: ctx, ownedTextures });
   if (quality.grain) node = addGrain(node, P);
   return {
     node,
@@ -272,8 +283,13 @@ function buildPostNode(colorNode, quality, P, ctx, amount, lut, ownsLut) {
     setCustomLUT: lut.set,
     /** The LUT slot; pass it as `customLut` to share it with another node. */
     customLut: lut,
-    /** Frees the identity LUT this call made (none when `customLut` was passed in). */
-    dispose() { if (ownsLut) lut.dispose(); },
+    /** Frees the grade LUTs, bloom pass, and identity LUT this call made (shared `customLut` is kept). */
+    dispose() {
+      if (bloomPass && typeof bloomPass.dispose === 'function') bloomPass.dispose();
+      for (const tex of ownedTextures) tex.dispose();
+      ownedTextures.length = 0;
+      if (ownsLut) lut.dispose();
+    },
   };
 }
 
@@ -524,9 +540,10 @@ export function createPost(renderer, scene, camera, quality = {}, {
 
   // Custom `.cube` LUT slot (live swappable without rebuilding pipeline)
   const customLut = createCustomLut();
+  const ownedTextures = [];
 
   const gradeAmount = uniform(P.grade.intensity);
-  let display = displayOf(colour, gradeAmount, { config: P, customLut, context: ctx });
+  let display = displayOf(colour, gradeAmount, { config: P, customLut, context: ctx, ownedTextures });
 
   // Chromatic Aberration
   let caStrength = null;
@@ -612,6 +629,8 @@ export function createPost(renderer, scene, camera, quality = {}, {
         pipeline.outputNode, scenePass, scenePass.contextNode, prePass, aoPass,
         volumetricCtrl && volumetricCtrl.volPass, godraysCtrl && godraysCtrl.godraysNode,
       ]);
+      for (const tex of ownedTextures) tex.dispose();
+      ownedTextures.length = 0;
       customLut.dispose();
       pipeline.dispose && pipeline.dispose();
     },

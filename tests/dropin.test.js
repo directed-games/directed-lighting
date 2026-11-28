@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import { float, vec4, lights } from 'three/tsl';
 import { createLedger } from '../src/ledger.js';
 import { SHADOW_ONLY } from '../src/shadows.js';
+import { isLightingConsoleError } from '../bin/directed-lighting.mjs';
 import { makeTestRig } from './helpers/rig.js';
 
 describe('ledger', () => {
@@ -26,6 +27,27 @@ describe('ledger', () => {
     expect(l.has(o, 'a')).toBe(false);
     l.revert(); l.reapply();
     expect(o).toEqual({ a: 2, b: 2 });
+  });
+  it('forgets a single key while leaving other keys intact', () => {
+    const l = createLedger(), o = { a: 1, b: 1 };
+    l.set(o, 'a', 2); l.set(o, 'b', 2);
+    l.forget(o, 'a');
+    expect(l.has(o, 'a')).toBe(false);
+    expect(l.has(o, 'b')).toBe(true);
+    l.revert();
+    expect(o).toEqual({ a: 2, b: 1 });
+  });
+  it('restores original values and custom entries on restore(target) before forgetting', () => {
+    const l = createLedger(), o = { a: 1, b: 'orig' }, calls = [];
+    l.set(o, 'a', 2); l.set(o, 'b', 'kit');
+    l.add({ target: o, apply: () => calls.push('apply'), revert: () => calls.push('revert') });
+    l.restore(o);
+    expect(o).toEqual({ a: 1, b: 'orig' });
+    expect(l.has(o, 'a')).toBe(false);
+    expect(calls).toEqual(['apply', 'revert']);
+    l.reapply();
+    expect(o).toEqual({ a: 1, b: 'orig' });
+    expect(calls).toEqual(['apply', 'revert']);
   });
 });
 
@@ -977,6 +999,8 @@ describe('adoptMaterials', () => {
     rig.setEnabled(false);
     const res = rig.adoptMaterials(mesh);
     expect(mesh.material).toBe(glass);
+    // Calling adoptMaterials a second time while still disabled must not build or leak a duplicate material.
+    expect(rig.adoptMaterials(mesh).upgraded).toEqual([]);
     rig.setEnabled(true);
     expect(mesh.material).toBe(res.upgraded[0].to);
     expect(rig.adoptMaterials(mesh).upgraded).toEqual([]);
@@ -1346,6 +1370,18 @@ describe('rig.check', () => {
     expect(i.fix).toMatch(/camera\.far/);
     expect(rig.check().ok).toBe(false);
   });
+  it('passes sky-radius while the rig is disabled even if the camera moved or far shrank', () => {
+    const { rig, camera } = makeTestRig({ far: 1000 });
+    rig.update(1 / 60);
+    rig.setEnabled(false);
+    camera.position.set(5000, 0, 5000);
+    camera.far = 200;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    const i = item(rig, 'sky-radius');
+    expect(i.status).toBe('pass');
+    expect(rig.check().ok).toBe(true);
+  });
 
   it('passes environment when scene.environment is set, noting a respected one', () => {
     expect(item(makeTestRig().rig, 'environment').status).toBe('pass');
@@ -1623,6 +1659,50 @@ describe('auto shadows over time', () => {
     expect(glass.castShadow).toBe(true);
     expect(glass.receiveShadow).toBe(true);
   });
+  it('restores original material and shadow flags before forgetting a removed mesh, and disposes orphaned kit materials', () => {
+    const { rig, scene } = makeTestRig();
+    const origGlass = new THREE.MeshStandardMaterial({ name: 'glass' });
+    const pane = new THREE.Mesh(new THREE.BoxGeometry(), origGlass);
+    const frame = new THREE.MeshStandardMaterial({ name: 'frame' });
+    const origPond = new THREE.MeshStandardMaterial({ name: 'pond' });
+    const multi = new THREE.Mesh(new THREE.BoxGeometry(), [frame, origPond]);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    scene.add(pane, multi, box);
+    rig.update(1 / 60);
+    const adopted = rig.adoptMaterials(scene);
+    const kitMats = adopted.upgraded.map((u) => u.to);
+    const disposeSpies = kitMats.map((m) => vi.spyOn(m, 'dispose'));
+    expect(pane.material).not.toBe(origGlass);
+    expect(multi.material[1]).not.toBe(origPond);
+    expect(box.castShadow).toBe(true);
+
+    // Game removes the meshes and a scan runs: original materials and flags must be restored before forgetting.
+    scene.remove(pane, multi, box);
+    scan(rig);
+    expect(pane.material).toBe(origGlass);
+    expect(pane.castShadow).toBe(false);
+    expect(pane.receiveShadow).toBe(false);
+    expect(multi.material[0]).toBe(frame);
+    expect(multi.material[1]).toBe(origPond);
+    expect(multi.castShadow).toBe(false);
+    expect(multi.receiveShadow).toBe(false);
+    expect(box.castShadow).toBe(false);
+    expect(box.receiveShadow).toBe(false);
+    for (const spy of disposeSpies) expect(spy).toHaveBeenCalledTimes(1);
+
+    // Re-adding the meshes later and toggling off or disposing leaves them with their original values.
+    scene.add(pane, multi, box);
+    scan(rig);
+    expect(box.castShadow).toBe(true);
+    rig.setEnabled(false);
+    expect(pane.material).toBe(origGlass);
+    expect(multi.material[1]).toBe(origPond);
+    expect(box.castShadow).toBe(false);
+    expect(box.receiveShadow).toBe(false);
+    rig.dispose();
+    expect(pane.material).toBe(origGlass);
+    expect(box.castShadow).toBe(false);
+  });
 });
 
 describe('dispose', () => {
@@ -1699,6 +1779,108 @@ describe('dispose', () => {
     expect(g.crate.castShadow).toBe(true);
     expect(g.fill.intensity).toBe(1);
     expect(g.scene.children.map((o) => o.name)).toEqual(['sun', 'fill', 'lamp', 'window', 'crate', 'room']);
+  });
+
+  it('disposes every material created by adoptMaterials on rig.dispose() (both enabled and disabled)', () => {
+    for (const disableFirst of [false, true]) {
+      const { rig, scene } = makeTestRig();
+      const glass = new THREE.MeshStandardMaterial({ name: 'glass' });
+      const pond = new THREE.MeshStandardMaterial({ name: 'pond' });
+      const frame = new THREE.MeshStandardMaterial({ name: 'frame' });
+      const a = new THREE.Mesh(new THREE.BoxGeometry(), glass);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(), [frame, pond]);
+      scene.add(a, b);
+      const { upgraded } = rig.adoptMaterials(scene);
+      expect(upgraded).toHaveLength(2);
+      const spies = upgraded.map((u) => vi.spyOn(u.to, 'dispose'));
+      if (disableFirst) rig.setEnabled(false);
+      rig.dispose();
+      for (const spy of spies) expect(spy).toHaveBeenCalledTimes(1);
+      expect(a.material).toBe(glass);
+      expect(b.material[1]).toBe(pond);
+    }
+  });
+
+  it('keeps adoptMaterials revertable after removeLevel(room) and frees kit materials on dispose()', () => {
+    const { rig, scene } = makeTestRig();
+    const room = new THREE.Group();
+    const origGlass = new THREE.MeshStandardMaterial({ name: 'glass' });
+    const pane = new THREE.Mesh(new THREE.BoxGeometry(), origGlass);
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    room.add(wall, pane);
+    scene.add(room);
+    const { upgraded } = rig.adoptMaterials(room);
+    const kitGlass = upgraded[0].to;
+    const disposeSpy = vi.spyOn(kitGlass, 'dispose');
+    rig.addLevel(room);
+    rig.removeLevel(room);
+    rig.setEnabled(false);
+    expect(pane.material).toBe(origGlass);
+    rig.setEnabled(true);
+    expect(pane.material).toBe(kitGlass);
+    rig.dispose();
+    expect(pane.material).toBe(origGlass);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('disposes hourly grade 3D LUT textures on post.dispose() and post: node rig.dispose()', () => {
+    const countLuts = (root) => {
+      const luts = new Set(), seen = new Set(), stack = [root];
+      while (stack.length) {
+        const n = stack.pop();
+        if (!n || !n.isNode || seen.has(n)) continue;
+        seen.add(n);
+        if (n.value && n.value.isData3DTexture) luts.add(n.value);
+        if (typeof n.getChildren === 'function') stack.push(...n.getChildren());
+      }
+      return [...luts];
+    };
+    const kit = makeTestRig({ preset: 'low' }).rig;
+    const kitLuts = countLuts(kit.post.pipeline.outputNode);
+    expect(kitLuts.length).toBeGreaterThanOrEqual(3);
+    const kitSpies = kitLuts.map((t) => vi.spyOn(t, 'dispose'));
+    kit.dispose();
+    for (const s of kitSpies) expect(s).toHaveBeenCalled();
+
+    const nodeRig = makeTestRig({ post: 'node', preset: 'low' }).rig;
+    const out = nodeRig.outputNode(vec4(0.5));
+    const nodeLuts = countLuts(out);
+    expect(nodeLuts.length).toBeGreaterThanOrEqual(3);
+    const nodeSpies = nodeLuts.map((t) => vi.spyOn(t, 'dispose'));
+    nodeRig.dispose();
+    for (const s of nodeSpies) expect(s).toHaveBeenCalled();
+  });
+
+  it('defers prepareGLTF shadow writes while the rig is disabled', () => {
+    const { rig, scene } = makeTestRig();
+    rig.setEnabled(false);
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    scene.add(prop);
+    rig.prepareGLTF(prop);
+    expect(prop.castShadow).toBe(false);
+    expect(prop.receiveShadow).toBe(false);
+    rig.setEnabled(true);
+    expect(prop.castShadow).toBe(true);
+    expect(prop.receiveShadow).toBe(true);
+  });
+});
+
+describe('CLI console error classification', () => {
+  it('flags WebGPU, Dawn, Three.js and directed-lighting console errors', () => {
+    expect(isLightingConsoleError('WebGPU validation error: color attachment bytes per sample (40) exceeds maxColorAttachmentBytesPerSample (32)')).toBe(true);
+    expect(isLightingConsoleError('[Invalid RenderPipeline] is invalid. - While encoding [RenderPassEncoder]')).toBe(true);
+    expect(isLightingConsoleError('Number of sampled textures (17) exceeds the maximum per stage (16)')).toBe(true);
+    expect(isLightingConsoleError('Error while parsing WGSL: expected ;')).toBe(true);
+    expect(isLightingConsoleError('THREE.WebGPURenderer: Shader failed to compile')).toBe(true);
+    expect(isLightingConsoleError('directed-lighting: failed to init sky')).toBe(true);
+    expect(isLightingConsoleError('unexpected error', 'http://localhost:5173/node_modules/three/build/three.webgpu.js')).toBe(true);
+    expect(isLightingConsoleError('unexpected error', 'http://localhost:5173/node_modules/directed-lighting/src/post.js')).toBe(true);
+  });
+  it('ignores console errors unrelated to lighting or WebGPU', () => {
+    expect(isLightingConsoleError('analytics: failed to send telemetry', 'http://localhost:5173/src/analytics.js')).toBe(false);
+    expect(isLightingConsoleError('Failed to load resource: the server responded with a status of 404 (Not Found)', 'http://localhost:5173/api/profile')).toBe(false);
+    expect(isLightingConsoleError('AuthError: session expired', 'http://localhost:5173/src/auth.js')).toBe(false);
+    expect(isLightingConsoleError('AudioContext was not allowed to start', 'http://localhost:5173/src/audio.js')).toBe(false);
   });
 });
 
