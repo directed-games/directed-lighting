@@ -773,7 +773,9 @@ export interface DirectedLightingRig {
    * Shadow flags, trace stand-ins and material detection for a loaded model (swaps nothing by itself). With
    * `overhaul`, also takes the root over as overhaul does at creation, reading `gltf.animations` when given a
    * glTF result; `actors` and `animations` add to it for this call (an `actors` entry must be under the root).
-   * Calling it twice on the same root adopts and merges nothing new. Add the model to the scene first.
+   * Calling it twice on the same root adopts and merges nothing new. The model may be loose (scene.add it
+   * afterwards) or already in the scene; under another group outside the scene it warns, since levels merge
+   * at that group's transform. A track that animates the root itself is ignored with a warning.
    */
   prepareGLTF(gltfOrRoot: any, options?: { actors?: THREE.Object3D[]; animations?: THREE.AnimationClip[]; [key: string]: any }): ReturnType<typeof prepareGLTF>;
   /** The levels and actors overhaul has added so far, across creation and every rig.prepareGLTF; null without `overhaul`. */
@@ -821,10 +823,12 @@ export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: TH
   /**
    * Makes the kit the scene's lighting in one call, the same as the take-over steps by hand. Defaults sun: 'drive'
    * and post: 'kit' (options you pass win). At creation, and on every later rig.prepareGLTF root, it runs
-   * adoptMaterials, adoptLights on every PointLight and SpotLight, addLevel on each top-level child holding opaque
-   * meshes, then addActor on skinned meshes (their armature: the lowest ancestor holding mesh and bones, else the
-   * mesh), objects animation tracks name (a bone counts as its skinned mesh's armature) and listed `actors`.
-   * A level child holding an actor stays a level without the actor's meshes. Kit-owned objects are skipped.
+   * adoptMaterials, adoptLights on every PointLight and SpotLight, addActor on skinned meshes (their armature: the
+   * lowest ancestor holding mesh and bones, if it holds no static meshes, else the mesh), objects animation tracks
+   * name (a bone counts as its skinned mesh's armature) and listed `actors`, then addLevel on each other top-level
+   * child holding opaque meshes. At creation each top-level scene child gets the actors rig.prepareGLTF(child)
+   * would give it. A level child holding an actor stays a level without the actor's meshes. Kit-owned objects
+   * are skipped.
    */
   overhaul?: boolean | OverhaulOptions;
   [key: string]: any;

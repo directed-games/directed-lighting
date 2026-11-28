@@ -1152,6 +1152,84 @@ describe('overhaul', () => {
   });
   it('rejects a malformed overhaul option with a fix', () => {
     expect(() => makeTestRig({ overhaul: 'yes' })).toThrow(/overhaul.*Fix:/s);
-    expect(() => makeTestRig({ overhaul: { actors: [{}] } })).toThrow(/actors.*Fix:/s);
+    expect(() => makeTestRig({ overhaul: { actors: [box('ok'), {}] } })).toThrow(/actors\[1\] must be an Object3D, got object.*Fix:/s);
+    expect(() => makeTestRig({ overhaul: { actors: [null] } })).toThrow(/actors\[0\].*got null/);
+  });
+  it('classifies a model the same at creation as through prepareGLTF: loose bones never make the level an actor', () => {
+    const model = () => {
+      const R = new THREE.Group(); R.name = 'model';
+      const { mesh, bone } = skinned('hero');
+      R.add(bone, mesh, box('ground')); // bones and skinned mesh straight under the model root, beside static ground
+      return { R, mesh, ground: R.children[2] };
+    };
+    const a = model();
+    const scene = new THREE.Scene(); scene.add(a.R);
+    const created = makeTestRig({ scene, overhaul: true }).rig;
+    expect(created.overhaul.actors).toEqual([a.mesh]);
+    expect(created.actors).not.toContain(a.R);
+    expect(created.overhaul.levels).toEqual([a.R]);
+    expect(a.ground.userData.mergedShadow).toBe(true);
+    expect(a.mesh.userData.mergedShadow).toBeFalsy();
+
+    const b = model();
+    const { rig, scene: s2 } = makeTestRig({ overhaul: true });
+    s2.add(b.R); rig.prepareGLTF(b.R);
+    expect(rig.overhaul.actors).toEqual([b.mesh]);
+    expect(b.ground.userData.mergedShadow).toBe(true);
+  });
+  it('never climbs the armature to a node that holds static meshes', () => {
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group();
+    const hero = skinned('hero');
+    const plinth = box('plinth');
+    hero.armature.add(plinth); // static mesh inside the armature node
+    root.add(hero.armature); scene.add(root);
+    rig.prepareGLTF(root);
+    expect(rig.overhaul.actors).toEqual([hero.mesh]);
+    expect(rig.overhaul.levels).toEqual([hero.armature]);
+    expect(plinth.userData.mergedShadow).toBe(true);
+  });
+  it('warns only when the prepared root sits under a graph outside the scene', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const loose = new THREE.Group(); loose.add(box('wall'));
+    rig.prepareGLTF(loose); scene.add(loose);
+    expect(warn.mock.calls.some((c) => /outside the rig's scene/.test(c[0]))).toBe(false);
+    const holder = new THREE.Group(); const attached = new THREE.Group(); attached.add(box('wall2')); holder.add(attached);
+    rig.prepareGLTF(attached);
+    const msg = warn.mock.calls.map((c) => c[0]).find((m) => /outside the rig's scene/.test(m));
+    expect(msg).toMatch(/Cause:.*Fix:/s);
+    warn.mockRestore();
+  });
+  it('ignores a track that animates the root or scene itself, with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const scene = new THREE.Scene(); scene.name = 'world';
+    const wall = box('wall'); scene.add(wall);
+    const clip = new THREE.AnimationClip('bob', 1, [new THREE.VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 0, 1, 0])]);
+    const { rig } = makeTestRig({ scene, overhaul: { animations: [clip] } });
+    expect(rig.actors).not.toContain(scene);
+    expect(rig.overhaul.levels).toEqual([wall]);
+    const root = new THREE.Group(); root.name = 'ship'; const deck = box('deck'); root.add(deck); scene.add(root);
+    rig.prepareGLTF({ scene: root, animations: [new THREE.AnimationClip('sail', 1, [new THREE.VectorKeyframeTrack('ship.position', [0, 1], [0, 0, 0, 1, 0, 0])])] });
+    expect(rig.actors).not.toContain(root);
+    expect(rig.overhaul.levels).toContain(deck);
+    const msgs = warn.mock.calls.map((c) => c[0]).filter((m) => /ignored track/.test(m));
+    expect(msgs).toHaveLength(2);
+    for (const m of msgs) expect(m).toMatch(/Cause:.*Fix:/s);
+    warn.mockRestore();
+  });
+  it('adds actors before levels, so a level holding an actor is merged once', () => {
+    const { rig, scene } = makeTestRig({ overhaul: true });
+    const root = new THREE.Group();
+    const house = new THREE.Group();
+    const walls = box('walls'), shutter = box('shutter');
+    house.add(walls, shutter); root.add(house); scene.add(root);
+    const add = vi.spyOn(scene, 'add');
+    rig.prepareGLTF({ scene: root, animations: [new THREE.AnimationClip('flap', 1, [new THREE.NumberKeyframeTrack('shutter.rotation[x]', [0, 1], [0, 1])])] });
+    const proxies = add.mock.calls.flat().filter((o) => o && o.userData && o.userData.shadowProxy);
+    expect(proxies.length).toBeLessThanOrEqual(1);
+    expect(rig.overhaul.levels).toEqual([house]);
+    expect(shutter.userData.mergedShadow).toBeFalsy();
+    add.mockRestore();
   });
 });
