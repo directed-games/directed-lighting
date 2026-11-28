@@ -862,6 +862,11 @@ export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: TH
    * are skipped.
    */
   overhaul?: boolean | OverhaulOptions;
+  /**
+   * Sets `globalThis.__directedLighting = rig` so `npx directed-lighting check --url <page>` can find the rig. The
+   * same happens when the page URL has `?dl-debug=1`. An existing global that has a `check` function is kept.
+   */
+  debug?: boolean;
   [key: string]: any;
 }): DirectedLightingRig;
 

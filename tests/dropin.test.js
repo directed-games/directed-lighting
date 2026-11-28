@@ -1490,3 +1490,27 @@ describe('rig.check', () => {
     expect(i.fix).toMatch(/actors/);
   });
 });
+
+describe('debug global', () => {
+  it('exposes itself for headless checks only when asked', () => {
+    delete globalThis.__directedLighting;
+    makeTestRig();
+    expect(globalThis.__directedLighting).toBeUndefined();
+    const { rig } = makeTestRig({ debug: true });
+    expect(globalThis.__directedLighting).toBe(rig);
+    delete globalThis.__directedLighting;
+  });
+  it('exposes itself when the page query has dl-debug=1 (the default query is location.search)', () => {
+    delete globalThis.__directedLighting;
+    const { rig } = makeTestRig({ query: new URLSearchParams('dl-debug=1') });
+    expect(globalThis.__directedLighting).toBe(rig);
+    delete globalThis.__directedLighting;
+  });
+  it('keeps an existing global that already has a check function', () => {
+    const own = { check() {} };
+    globalThis.__directedLighting = own;
+    makeTestRig({ debug: true });
+    expect(globalThis.__directedLighting).toBe(own);
+    delete globalThis.__directedLighting;
+  });
+});

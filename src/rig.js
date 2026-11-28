@@ -257,6 +257,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   post: postOption,
   pools: poolOptions = {},
   overhaul: overhaulOption = false,
+  debug = false,
 } = {}) {
   const overhaulConfig = readOverhaul(overhaulOption);
   // Explicit options win; overhaul only fills in what the caller left out. Its defaults match the plain
@@ -1040,6 +1041,13 @@ export function createDirectedLighting(renderer, scene, camera, {
 
   // overhaul at creation: whatever the scene holds now (kit-owned objects excluded).
   if (overhaulConfig) takeOver(scene, { animations: overhaulConfig.animations });
+
+  // Headless checks (`npx directed-lighting check`) read the rig from this global. A page that already
+  // published its own object with a check function (another rig, or a wrapper) keeps it.
+  if (debug === true || (query && query.get('dl-debug') === '1')) {
+    const existing = globalThis.__directedLighting;
+    if (!(existing && typeof existing === 'object' && typeof existing.check === 'function')) globalThis.__directedLighting = rig;
+  }
 
   return rig;
 }

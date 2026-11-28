@@ -26,12 +26,15 @@ if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
 Commands:
   validate <file.json>     Validate a Look Preset JSON against schemas/look.schema.json rules
   themes                   List built-in art-directed Look Themes
-  check [options]          Capture deterministic still & check draw-call/sampler budgets (requires playwright)
-    --url <url>            Target demo/app URL (default: http://127.0.0.1:8785/?still=1)
+  check [options]          Open a page in a real browser, run rig.check(), save a screenshot + audit.json
+                           (requires playwright, or playwright-core with Google Chrome). Exits 1 when a check
+                           fails, 2 when no rig is found. The page must expose its rig: create it with
+                           { debug: true } or open the page with ?dl-debug=1 in the URL.
+    --url <url>            Target page URL (default: http://127.0.0.1:8785/?still=1)
     --out <dir>            Output directory for screenshot + audit.json (default: ./audit-out)
-    --max-draw-calls <n>   Fail if draw calls exceed N (default: 400)
-    --max-samplers <n>     Fail if any material exceeds N WebGPU samplers (default: 16)
-    --wait-ms <n>          Settle time in ms before capture (default: 2500)
+    --max-draw-calls <n>   Fail if draw calls exceed N (default: 400; only for pages without rig.check)
+    --max-samplers <n>     Fail if any material exceeds N WebGPU samplers (default: 16; same)
+    --wait-ms <n>          Extra settle time in ms after the rig and 60 frames are ready (default: 0)
 `);
   process.exit(0);
 }
@@ -71,35 +74,69 @@ if (cmd === 'check') {
   const outDir = resolve(process.cwd(), String(flag('--out', 'audit-out')));
   const maxDrawCalls = Number(flag('--max-draw-calls', 400));
   const maxSamplers = Number(flag('--max-samplers', 16));
-  const waitMs = Number(flag('--wait-ms', 2500));
+  const waitMs = Number(flag('--wait-ms', 0));
 
-  let playwright;
+  // `playwright` first (bundles its own Chromium); else `playwright-core` driving installed Google Chrome.
+  let chromium;
+  let launchOptions = { headless: !hasFlag('--headed'), args: ['--enable-unsafe-webgpu'] };
   try {
-    playwright = await import('playwright');
+    ({ chromium } = await import('playwright'));
   } catch {
-    console.error('Playwright is not installed. Run `npm i -D playwright` to use `directed-lighting check`.');
-    process.exit(2);
+    try {
+      ({ chromium } = await import('playwright-core'));
+      launchOptions = { ...launchOptions, channel: 'chrome' };
+    } catch {
+      console.error('directed-lighting check: no browser driver is installed. Cause: the command drives a real browser through Playwright, and neither `playwright` nor `playwright-core` resolves from this project. Fix: run `npm i -D playwright` (bundles Chromium; then `npx playwright install chromium`), or run `npm i -D playwright-core` with Google Chrome installed.');
+      process.exit(2);
+    }
   }
 
   mkdirSync(outDir, { recursive: true });
-  const browser = await playwright.chromium.launch({
-    headless: !hasFlag('--headed'),
-    args: ['--enable-unsafe-webgpu', '--use-gl=angle'],
-  });
+  let browser;
+  try {
+    browser = await chromium.launch(launchOptions);
+  } catch (err) {
+    console.error(`directed-lighting check: the browser did not start (${String(err.message).split('\n')[0]}). Cause: Playwright could not launch ${launchOptions.channel ? 'Google Chrome' : 'Chromium'}. Fix: ${launchOptions.channel ? 'install Google Chrome, or run `npm i -D playwright` and `npx playwright install chromium`' : 'run `npx playwright install chromium`'}.`);
+    process.exit(2);
+  }
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(url, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(waitMs);
+    try {
+      await page.goto(url, { waitUntil: 'load' });
+    } catch (err) {
+      console.error(`directed-lighting check: could not open ${url} (${String(err.message).split('\n')[0]}). Cause: nothing is serving that address, or it refused the connection. Fix: start the dev server for the game, then pass its address with --url <url>.`);
+      await browser.close();
+      process.exit(2);
+    }
+
+    // Wait for the rig: up to 60 s for the global, then 60 frames so the first frames have drawn.
+    let found = true;
+    try {
+      await page.waitForFunction(() => !!window.__directedLighting, null, { timeout: 60_000, polling: 100 });
+    } catch {
+      found = false;
+    }
+    if (!found) {
+      console.error(`No directed-lighting rig found at ${url}. Create the rig with { debug: true } or add ?dl-debug=1 to the URL.`);
+      await browser.close();
+      process.exit(2);
+    }
+    await page.evaluate(() => new Promise((done) => {
+      let n = 0;
+      const tick = () => (++n >= 60 ? done() : requestAnimationFrame(tick));
+      requestAnimationFrame(tick);
+    }));
+    if (waitMs > 0) await page.waitForTimeout(waitMs);
 
     const report = await page.evaluate(() => {
       const dl = window.__directedLighting;
-      if (!dl) return null;
       return {
         sceneId: dl.sceneId || null,
         audit: typeof dl.audit === 'function' ? dl.audit() : null,
-        samplers: dl.inspectMaterials ? dl.inspectMaterials() : null,
+        samplers: typeof dl.inspectMaterials === 'function' ? dl.inspectMaterials() : null,
+        check: typeof dl.check === 'function' ? dl.check() : null,
       };
     });
 
@@ -108,12 +145,23 @@ if (cmd === 'check') {
 
     const failures = [];
     if (errors.length) failures.push(`Page errors: ${errors.join('; ')}`);
-    const draws = report?.audit?.frame?.drawCalls ?? 0;
-    if (draws > maxDrawCalls) failures.push(`Draw calls ${draws} > budget ${maxDrawCalls}`);
-    const overSamplers = report?.samplers?.overBudget ?? 0;
-    if (overSamplers > 0) failures.push(`${overSamplers} material(s) exceed ${maxSamplers}-sampler WebGPU budget`);
+    const checkReport = report.check;
+    if (checkReport) {
+      // The rig's own check covers the budgets; print each problem with its fix.
+      for (const item of checkReport.items) {
+        if (item.status !== 'fail' && item.status !== 'warn') continue;
+        console.log(`${item.status.toUpperCase()} ${item.id}: ${item.message}${item.fix ? `\n  Fix: ${item.fix}` : ''}`);
+      }
+      if (checkReport.ok === false) failures.push('rig.check() reported failures (see above)');
+    } else {
+      const draws = report.audit?.frame?.drawCalls ?? 0;
+      if (draws > maxDrawCalls) failures.push(`Draw calls ${draws} > budget ${maxDrawCalls}`);
+      const overSamplers = report.samplers?.overBudget ?? 0;
+      if (overSamplers > 0) failures.push(`${overSamplers} material(s) exceed ${maxSamplers}-sampler WebGPU budget`);
+    }
 
-    console.log(JSON.stringify({ ok: failures.length === 0, url, outDir, draws, overSamplers, failures }, null, 2));
+    console.log(JSON.stringify({ ok: failures.length === 0, url, outDir, failures }, null, 2));
+    await browser.close();
     process.exit(failures.length ? 1 : 0);
   } finally {
     await browser.close();
