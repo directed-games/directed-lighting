@@ -205,14 +205,20 @@ function kindOf(mesh, material, single, patterns, kinds) {
   return null;
 }
 
-/** Every mesh material slot under `root` that looks like glass, water or foliage: `{ mesh, slot, material, kind }`. */
-export function detectMaterials(root, { patterns = DEFAULT_GLTF_PATTERNS, kinds = MATERIAL_KINDS } = {}) {
+/** True for a material the kit made (its factories tag `userData.directedLighting.kitMaterial`). */
+const isKitMaterial = (m) => kitMaterials.has(m) || !!(m.userData && m.userData.directedLighting && m.userData.directedLighting.kitMaterial);
+
+/**
+ * Every mesh material slot under `root` that looks like glass, water or foliage: `{ mesh, slot, material, kind }`.
+ * Skips meshes in `owned` (the rig's own objects) and materials the kit made.
+ */
+export function detectMaterials(root, { patterns = DEFAULT_GLTF_PATTERNS, kinds = MATERIAL_KINDS, owned = null } = {}) {
   const found = [];
   root.traverse((o) => {
-    if (!(o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) || !o.material) return;
+    if (!(o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) || !o.material || (owned && owned.has(o))) return;
     const single = !Array.isArray(o.material);
     (single ? [o.material] : o.material).forEach((material, slot) => {
-      if (!material || kitMaterials.has(material)) return;
+      if (!material || isKitMaterial(material)) return;
       const kind = kindOf(o, material, single, patterns, kinds);
       if (kind) found.push({ mesh: o, slot, material, kind });
     });
@@ -263,13 +269,17 @@ function keepMaps(from, to) {
  * Authored `map`, `normalMap`, `roughnessMap`, `metalnessMap`, `aoMap` and `emissiveMap` carry over unless the
  * kit shader drives that channel itself (water's colour and wave normals; foliage reads `map` as its albedo and
  * `normalMap` as its relief). Foliage needs a `map`. A slot whose upgrade the sampler estimate puts over 16 per
- * stage stays as authored, with a warning. Shadow flags: a mesh whose every slot is now glass or water stops
- * casting, one with a foliage slot casts, and every upgraded mesh receives.
+ * stage stays as authored, with a warning. The estimate counts `scene`'s lights and environment: add the model
+ * to the scene before calling this (the rig passes its own scene, so rig.adoptMaterials may run before). Shadow
+ * flags: a mesh whose every slot is now glass or water stops casting, one with a foliage slot casts, a mixed
+ * mesh (say glass and an opaque frame) keeps its castShadow, so its glass slot still casts, and every upgraded
+ * mesh receives. Meshes in `owned` and materials the kit made are left alone.
  *
  * `ledger`: slot swaps (the mesh's 'material', or the material array at the slot index) and shadow flags go
  * through it, so a revert gives the game its materials back; without one, writes are direct.
  * `enabled()`: false while the rig shows the game's own look; writes then wait for reapply.
  * `kinds`: which kinds to upgrade. `sunDir`: initial sun direction for foliage.
+ * `scene`: the scene the materials are drawn in (default: `root`'s top ancestor).
  */
 export function adoptMaterials(gltfOrRoot, {
   env = null,
@@ -280,14 +290,18 @@ export function adoptMaterials(gltfOrRoot, {
   sunDir = null,
   kinds = MATERIAL_KINDS,
   enabled = () => true,
+  scene = null,
+  owned = null,
 } = {}) {
   const root = gltfOrRoot && gltfOrRoot.scene ? gltfOrRoot.scene : gltfOrRoot;
   if (!root || !root.traverse) {
     throw new Error(`adoptMaterials: expected a GLTF result ({ scene }) or Object3D, got ${String(gltfOrRoot)}. Cause: the loader result or mesh was not passed (or is still a Promise). Fix: pass the loaded gltf, gltf.scene or a mesh, e.g. rig.adoptMaterials(await loader.loadAsync(url)).`);
   }
-  // The scene's lights add samplers to every lit material.
-  let scene = root;
-  while (scene.parent) scene = scene.parent;
+  // The scene's lights and environment add samplers to every lit material.
+  if (!scene) {
+    scene = root;
+    while (scene.parent) scene = scene.parent;
+  }
   const write = (target, key, value) => {
     if (target[key] === value) return;
     if (!ledger) { target[key] = value; return; }
@@ -298,7 +312,7 @@ export function adoptMaterials(gltfOrRoot, {
   const out = { upgraded: [], skipped: [] };
   // mesh -> slot -> kind upgraded in this call
   const touched = new Map();
-  for (const { mesh, slot, material: from, kind } of detectMaterials(root, { patterns, kinds })) {
+  for (const { mesh, slot, material: from, kind } of detectMaterials(root, { patterns, kinds, owned })) {
     if (kind === 'foliage' && !from.map) {
       out.skipped.push({ mesh, slot, reason: 'no map' });
       const tag = from.userData && from.userData.directedLighting;

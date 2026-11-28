@@ -969,6 +969,36 @@ describe('adoptMaterials', () => {
     expect(warn.mock.calls.some(([m]) => m.includes('"heavy_glass"') && m.includes('sampler budget'))).toBe(true);
     warn.mockRestore();
   });
+  it('counts the scene environment and the transmission copy against 16 samplers', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const tex = () => new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    const run = (spots) => {
+      const { rig, scene } = makeTestRig({ pools: { point: 0, spot: 0, spotShadows: 0 } });
+      for (let i = 0; i < spots; i++) {
+        const s = new THREE.SpotLight('#fff', 0); s.map = tex(); scene.add(s);
+      }
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({
+        name: 'glass', map: tex(), normalMap: tex(), roughnessMap: tex(), metalnessMap: tex(), aoMap: tex(), emissiveMap: tex(),
+      }));
+      // Added after adoption: the rig still counts its own scene's lights and environment.
+      const res = rig.adoptMaterials(mesh); scene.add(mesh);
+      return res;
+    };
+    // 6 maps + environment + transmission + shadow + spots: 16 fits, 17 does not.
+    expect(run(7).upgraded.map((u) => u.kind)).toEqual(['glass']);
+    expect(run(8).skipped.map((s) => s.reason)).toEqual(['sampler budget']);
+    warn.mockRestore();
+  });
+  it('leaves kit-owned meshes and kit-made materials alone', () => {
+    const { rig, scene } = makeTestRig();
+    const kitGlass = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ name: 'glass' }));
+    scene.add(kitGlass); rig.own(kitGlass);
+    const made = rig.adoptMaterials(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ name: 'glass' }))).upgraded[0].to;
+    const reused = new THREE.Mesh(new THREE.BoxGeometry(), made.clone()); scene.add(reused);
+    const res = rig.adoptMaterials(scene);
+    expect(res.upgraded).toEqual([]);
+    expect(kitGlass.material.isMeshStandardMaterial).toBe(true);
+  });
   it('leaves materials alone in rig.prepareGLTF and reports what it detected', () => {
     const { rig, scene } = makeTestRig();
     const glass = new THREE.MeshStandardMaterial({ name: 'glass' });

@@ -74,6 +74,7 @@ export function createWaterMaterial({
   if (planarReflect) {
     material.userData.reflect = groundReflect({ pool: float(1), wet: float(0), relief: vec4(0.5, height.mul(8).add(0.5), 1, 1), context: ctx });
   }
+  material.userData.directedLighting = { kitMaterial: true };
   material.userData.trace = {
     color: shallow,
     roughness: W.roughness,
@@ -113,6 +114,7 @@ export function createGlassMaterial({
   });
   if (env) material.envMap = env;
   if (lightSets.dynamic) material.lightsNode = lightSets.dynamic;
+  material.userData.directedLighting = { kitMaterial: true };
   material.userData.trace = {
     color: new THREE.Color(colour),
     roughness,

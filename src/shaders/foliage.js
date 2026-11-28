@@ -148,6 +148,7 @@ export function createFoliageMaterial({
 
   const facing = max(smoothstep(T.edgeOn[0], T.edgeOn[1], dot(face, view).abs()), step(0.995, data.a));
   material.colorNode = vec4(colour, texel.a);
+  material.userData.directedLighting = { kitMaterial: true };
   material.userData.trace = {
     map: albedo,
     normalMap: normal || null,

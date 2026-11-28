@@ -588,7 +588,9 @@ export function createDirectedLighting(renderer, scene, camera, {
      * Hands the game's materials to the kit: each glass, water or foliage slot (per index on multi-material
      * meshes) gets the kit's material, keeping authored maps, unless that would pass 16 samplers. Swaps and
      * shadow flags go through the ledger, so setEnabled(false) gives the game its materials back. Upgraded
-     * materials keep the game's lights (no lightsNode) and the scene's environment (no envMap).
+     * materials keep the game's lights (no lightsNode) and the scene's environment (no envMap). The sampler
+     * check counts this rig's scene, so it may run before the model is added. Kit-owned meshes and kit-made
+     * materials are left alone; a mixed glass and opaque mesh keeps casting shadows.
      */
     adoptMaterials(gltfOrRoot, opts = {}) {
       const root = gltfOrRoot && gltfOrRoot.scene ? gltfOrRoot.scene : gltfOrRoot;
@@ -596,7 +598,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (autoShadows && root && root.traverse) {
         root.traverse((o) => { if (o.isMesh && !owned.has(o) && !shadowSeen.has(o)) giveShadows(o); });
       }
-      return adoptMaterials(gltfOrRoot, { context: ctx, sunDir: sky.sunDir, ledger, enabled: () => enabled, ...opts });
+      return adoptMaterials(gltfOrRoot, { context: ctx, sunDir: sky.sunDir, ledger, enabled: () => enabled, scene, owned, ...opts });
     },
 
     applyLook(presetOrId) {

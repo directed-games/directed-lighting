@@ -92,8 +92,12 @@ function countLightSamplers(scene) {
   return samplers;
 }
 
-/** One material's estimate: its texture slots, custom node textures, envMap and (lit) shadow and light samplers. */
-function estimate(m, lightSamplers, { envOverhead = 1, shadowOverhead = 1, aoOverhead = 0 } = {}) {
+/**
+ * One material's estimate: its texture slots, custom node textures, its environment (its envMap, or for a lit
+ * material the scene's environment), the viewport copy that transmission samples, and (lit) shadow and light
+ * samplers. `sceneInfo`: `{ lightSamplers, environment }` of the scene it is drawn in.
+ */
+function estimate(m, { lightSamplers = 0, environment = null } = {}, { envOverhead = 1, shadowOverhead = 1, aoOverhead = 0 } = {}) {
   const slots = [];
   const uniqueTexIds = new Set();
   for (const slot of STANDARD_TEXTURE_SLOTS) {
@@ -105,16 +109,20 @@ function estimate(m, lightSamplers, { envOverhead = 1, shadowOverhead = 1, aoOve
   const customNodeTextures = m.isNodeMaterial ? countCustomNodeTextures(m) : 0;
   const baseTextures = Math.max(slots.length, uniqueTexIds.size) + customNodeTextures;
   const isLit = m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshStandardNodeMaterial || m.isMeshPhysicalNodeMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial;
-  const overhead = (m.envMap ? envOverhead : 0) + (isLit ? shadowOverhead + aoOverhead + lightSamplers : 0);
+  const env = m.envMap || (isLit && environment);
+  const transmission = m.transmission > 0 ? 1 : 0;
+  const overhead = (env ? envOverhead : 0) + transmission + (isLit ? shadowOverhead + aoOverhead + lightSamplers : 0);
   return { slots, customNodeTextures, estimatedSamplers: baseTextures + overhead };
 }
 
+const sceneInfoOf = (scene) => ({ lightSamplers: countLightSamplers(scene), environment: (scene && scene.environment) || null });
+
 /**
- * Estimated samplers `material` binds per shader stage when drawn in `scene` (whose lights add to every lit
- * material), the same estimate inspectMaterials reports.
+ * Estimated samplers `material` binds per shader stage when drawn in `scene` (whose lights and environment add
+ * to every lit material), the same estimate inspectMaterials reports.
  */
 export function estimateMaterialSamplers(material, scene = null, options = {}) {
-  return estimate(material, countLightSamplers(scene), options).estimatedSamplers;
+  return estimate(material, sceneInfoOf(scene), options).estimatedSamplers;
 }
 
 /**
@@ -139,13 +147,13 @@ export function inspectMaterials(scene, {
       }
     });
   }
-  const lightSamplers = countLightSamplers(scene);
+  const sceneInfo = sceneInfoOf(scene);
 
   const materials = [];
   let overBudget = 0, nearBudget = 0;
 
   for (const m of unique.values()) {
-    const { slots, customNodeTextures, estimatedSamplers } = estimate(m, lightSamplers, { envOverhead, shadowOverhead, aoOverhead });
+    const { slots, customNodeTextures, estimatedSamplers } = estimate(m, sceneInfo, { envOverhead, shadowOverhead, aoOverhead });
 
     let status = 'ok';
     if (estimatedSamplers > maxSamplers) { status = 'over'; overBudget++; }

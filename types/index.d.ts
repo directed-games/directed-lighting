@@ -661,12 +661,19 @@ export interface AdoptMaterialsOptions {
   sunDir?: THREE.Vector3 | null;
   /** False while the rig shows the game's look: writes are recorded and wait for reapply. */
   enabled?: () => boolean;
+  /** Scene whose lights and environment the sampler check counts (default: root's top ancestor, so add the model to the scene first). */
+  scene?: THREE.Object3D | null;
+  /** Meshes to leave alone (rig.adoptMaterials passes rig.owned). */
+  owned?: Set<THREE.Object3D> | null;
 }
 /**
  * Upgrades each glass, water or foliage material slot under `root` (tag `userData.directedLighting.kind`, or
  * `'none'` to opt out; else name patterns) to the kit's material, keeping authored map, normalMap, roughnessMap,
  * metalnessMap, aoMap and emissiveMap unless the kit shader drives that channel. Foliage reads `map` as albedo.
- * A slot whose upgrade is estimated over 16 samplers stays as authored ('sampler budget', with a warning).
+ * A slot whose upgrade is estimated over 16 samplers stays as authored ('sampler budget', with a warning); the
+ * estimate counts the scene's lights and environment, so add the model to the scene before calling (or pass
+ * `scene`). Materials the kit made (`userData.directedLighting.kitMaterial`) are left alone. A mixed glass and
+ * opaque mesh keeps its castShadow, so its glass slot still casts.
  */
 export function adoptMaterials(gltfOrRoot: any, options?: AdoptMaterialsOptions): { upgraded: MaterialUpgrade[]; skipped: MaterialAdoptionSkip[] };
 export interface Ledger {
@@ -757,7 +764,9 @@ export interface DirectedLightingRig {
   /**
    * Hands the game's materials to the kit: glass, water and foliage slots (per index) get the kit's materials,
    * keeping authored maps, within 16 samplers. Swaps and shadow flags go through the ledger, so
-   * setEnabled(false) restores the game's materials. A second call leaves upgraded slots alone.
+   * setEnabled(false) restores the game's materials. A second call leaves upgraded slots alone, as it does
+   * kit-owned meshes and kit-made materials. The sampler check counts this rig's scene (lights, environment),
+   * so it may run before the model is added. A mixed glass and opaque mesh keeps casting shadows.
    */
   adoptMaterials(gltfOrRoot: any, options?: AdoptMaterialsOptions): { upgraded: MaterialUpgrade[]; skipped: MaterialAdoptionSkip[] };
   [key: string]: any;
