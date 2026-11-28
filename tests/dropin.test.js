@@ -742,3 +742,115 @@ describe('before/after toggle', () => {
     expect(factor.value).toBe(1);
   });
 });
+
+describe('adoptLights', () => {
+  it('tracks a game light that the game animates after adoption', () => {
+    const { rig, scene } = makeTestRig({ pools: { point: 2, spot: 0, spotShadows: 0 } });
+    const torch = new THREE.PointLight('#f80', 5, 10); scene.add(torch);
+    rig.adoptLights([torch]);
+    torch.intensity = 7; torch.position.set(1, 2, 3);
+    rig.update(1); rig.update(1);
+    const slot = rig.pools.point.find((l) => l.intensity > 0);
+    expect(slot.position.toArray()).toEqual([1, 2, 3]);
+    expect(slot.intensity).toBeCloseTo(7);
+    expect(torch.intensity).toBe(0);
+  });
+  it('keeps a value the game set only once, before adoption', () => {
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const lamp = new THREE.PointLight('#fff', 4, 10); scene.add(lamp);
+    rig.adoptLights([lamp]); rig.update(1); rig.update(1);
+    expect(rig.pools.point[0].intensity).toBeCloseTo(4);
+    rig.releaseLights([lamp]);
+    expect(lamp.intensity).toBe(4);
+  });
+  it('reports lights that do not fit the pools', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const a = new THREE.PointLight(), b = new THREE.PointLight(); scene.add(a, b);
+    const res = rig.adoptLights([a, b]);
+    expect(res.skipped).toEqual([{ light: b, reason: 'pool full' }]);
+    expect(warn.mock.calls.some(([m]) => /pools: \{ point: 2/.test(m))).toBe(true);
+    warn.mockRestore();
+  });
+  it('creates its pools at rig creation, owned, with the defaults', () => {
+    const { rig } = makeTestRig({ preset: 'high' });
+    expect(rig.pools.point.length).toBe(rig.quality.lampLights.dynamic);
+    expect(rig.pools.spot.length).toBe(2);
+    expect(rig.pools.spot.filter((s) => s.castShadow).length).toBe(1);
+    for (const l of [...rig.pools.point, ...rig.pools.spot]) expect(rig.owned.has(l)).toBe(true);
+  });
+  it('drives a spot pool from an adopted spot light and its target', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 0, spot: 1, spotShadows: 1 } });
+    const spot = new THREE.SpotLight('#fff', 3, 20, 0.5, 0.2); spot.castShadow = true;
+    scene.add(spot, spot.target);
+    spot.position.set(0, 5, 0); spot.target.position.set(2, 0, 0);
+    rig.adoptLights([spot]);
+    expect(spot.castShadow).toBe(false);
+    expect(warn.mock.calls.filter(([m]) => /one-time shader recompile/.test(m)).length).toBe(1);
+    rig.update(1); rig.update(1);
+    const slot = rig.pools.spot[0];
+    expect(slot.position.toArray()).toEqual([0, 5, 0]);
+    expect(slot.target.position.toArray()).toEqual([2, 0, 0]);
+    expect(slot.angle).toBeCloseTo(0.5);
+    expect(slot.penumbra).toBeCloseTo(0.2);
+    expect(slot.intensity).toBeCloseTo(3);
+    spot.visible = false; rig.update(1);
+    expect(slot.intensity).toBe(0);
+    warn.mockRestore();
+  });
+  it('gives the game its lights back while disabled and re-adopts on enable', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const lamp = new THREE.PointLight('#fff', 4, 10); lamp.castShadow = true; scene.add(lamp);
+    rig.adoptLights([lamp]);
+    lamp.intensity = 6;
+    rig.update(1); rig.update(1);
+    rig.setEnabled(false);
+    expect(Object.getOwnPropertyDescriptor(lamp, 'intensity').get).toBeUndefined();
+    expect(lamp.intensity).toBe(6);
+    expect(lamp.castShadow).toBe(true);
+    expect(rig.pools.point[0].intensity).toBe(0);
+    lamp.intensity = 2;
+    rig.setEnabled(true);
+    expect(lamp.intensity).toBe(0);
+    expect(lamp.castShadow).toBe(false);
+    rig.update(1);
+    expect(rig.pools.point[0].intensity).toBeCloseTo(2);
+    rig.releaseLights();
+    expect(lamp.intensity).toBe(2);
+    expect(lamp.castShadow).toBe(true);
+    rig.setEnabled(false); rig.setEnabled(true);
+    expect(lamp.intensity).toBe(2);
+    expect(Object.getOwnPropertyDescriptor(lamp, 'intensity').get).toBeUndefined();
+    warn.mockRestore();
+  });
+  it('records skips cumulatively, ignores repeats and skips unsupported types with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { rig, scene } = makeTestRig({ pools: { point: 1, spot: 0, spotShadows: 0 } });
+    const a = new THREE.PointLight(), b = new THREE.PointLight(), rect = new THREE.RectAreaLight();
+    scene.add(a, b, rect);
+    expect(rig.adoptLights([a])).toEqual({ adopted: [a], skipped: [] });
+    expect(rig.adoptLights([a])).toEqual({ adopted: [], skipped: [] });
+    const res = rig.adoptLights([rect, b]);
+    expect(res.skipped).toEqual([{ light: rect, reason: 'unsupported type' }, { light: b, reason: 'pool full' }]);
+    rig.adoptLights([b]);
+    expect(rig.adoptionSkips).toEqual([
+      { light: rect, reason: 'unsupported type' },
+      { light: b, reason: 'pool full' },
+      { light: b, reason: 'pool full' },
+    ]);
+    expect(warn.mock.calls.some(([m]) => /PointLight or SpotLight/.test(m) && /Fix:/.test(m))).toBe(true);
+    warn.mockRestore();
+  });
+});
+
+describe('ledger entries with a target', () => {
+  it('forget drops the entries registered for that target', () => {
+    const l = createLedger(), t = {}, calls = [];
+    l.add({ target: t, apply: () => calls.push('apply'), revert: () => calls.push('revert') });
+    l.forget(t);
+    l.revert(); l.reapply();
+    expect(calls).toEqual(['apply']);
+  });
+});

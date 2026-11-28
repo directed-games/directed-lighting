@@ -4,7 +4,7 @@
 /**
  * @returns {{
  *   set(target: object, key: string, value: any): void,
- *   add(entry: { apply(): void, revert(): void }): void,
+ *   add(entry: { apply(): void, revert(): void, target?: object }): void,
  *   revert(): void,
  *   reapply(): void,
  *   has(target: object, key: string): boolean,
@@ -56,9 +56,11 @@ export function createLedger() {
     return rec ? rec.original : undefined;
   }
 
-  // Drops every record for `target` without restoring anything, so an unloaded object is not kept alive.
+  // Drops every record for `target` (and every entry added with that `target`) without restoring
+  // anything, so an unloaded object is not kept alive.
   function forget(target) {
     records.delete(target);
+    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].target === target) entries.splice(i, 1);
   }
 
   return { set, add, revert, reapply, has, original, forget };

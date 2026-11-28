@@ -640,12 +640,13 @@ export function prepareGLTF(gltfOrRoot: any, rig?: any, options?: any): {
 };
 export interface Ledger {
   set(target: object, key: string, value: any): void;
-  add(entry: { apply(): void; revert(): void }): void;
+  /** Runs `entry.apply()` now; revert and reapply run it in both directions. `forget(target)` drops it. */
+  add(entry: { apply(): void; revert(): void; target?: object }): void;
   revert(): void;
   reapply(): void;
   has(target: object, key: string): boolean;
   original(target: object, key: string): any;
-  /** Drops every record for `target` without restoring it; revert and reapply no longer touch it. */
+  /** Drops every record (and every entry added with that `target`) without restoring it; revert and reapply no longer touch it. */
   forget(target: object): void;
 }
 export function createLedger(): Ledger;
@@ -699,7 +700,29 @@ export interface DirectedLightingRig {
    * with the game's tone mapping while disabled (swap your outputNode yourself to drop the kit graph entirely).
    */
   setEnabled(on: boolean): void;
+  /** The kit's fixed light pools (sizes from the `pools` option, kit-owned) that adopted game lights drive. */
+  readonly pools: { point: THREE.PointLight[]; spot: THREE.SpotLight[] };
+  /** Every light adoptLights has skipped so far, cumulatively. */
+  readonly adoptionSkips: LightAdoptionSkip[];
+  /**
+   * Hands the game's PointLights and SpotLights to the kit's fixed pools, so adding lights never recompiles
+   * shaders. Each adopted light reads 0 and its castShadow is turned off (warns once: one-time shader recompile);
+   * the pool follows its world position, colour, intensity, distance, visibility and (spots) target, angle,
+   * penumbra and map every update, so game animation keeps working. setEnabled(false) gives the lights back
+   * and setEnabled(true) adopts them again. Lights beyond the pools are skipped ('pool full', with a warning
+   * naming the `pools` value to set); other light types are skipped ('unsupported type'). Adopting a light twice
+   * does nothing.
+   * Caveat: while adopted, game code that READS `light.intensity` gets 0; the value it last wrote is in
+   * `light.userData.directedLighting.intensity`.
+   */
+  adoptLights(lights: THREE.Light[]): { adopted: THREE.Light[]; skipped: LightAdoptionSkip[] };
+  /** Gives adopted lights (every one without an argument) back to the game with their last-written intensity and castShadow. */
+  releaseLights(lights?: THREE.Light[]): void;
   [key: string]: any;
+}
+export interface LightAdoptionSkip {
+  light: THREE.Light;
+  reason: 'pool full' | 'unsupported type';
 }
 export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {
   environment?: 'sky' | THREE.Texture;
@@ -723,6 +746,12 @@ export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: TH
    * game's exposure; rig.render() calls renderer.render(scene, camera).
    */
   post?: 'kit' | 'node' | 'none';
+  /**
+   * Sizes of the fixed pools that rig.adoptLights fills, created with the rig. Defaults: point = the quality
+   * preset's lampLights.dynamic, spot 2, spotShadows 1 (the first spot slots that cast shadows; each costs one
+   * of the 16 samplers per shader stage, capped at `spot`).
+   */
+  pools?: { point?: number; spot?: number; spotShadows?: number };
   [key: string]: any;
 }): DirectedLightingRig;
 

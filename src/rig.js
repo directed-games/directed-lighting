@@ -19,6 +19,7 @@ import { createAudit } from './audit.js';
 import { createContactShadows } from './shadows.js';
 import { createLevels } from './levels.js';
 import { extractEmissiveSources } from './lamps.js';
+import { createLightAdopter } from './adopt.js';
 import { enableClusteredLighting } from './photometric.js';
 import { serializeLook, applyLookPreset, decodeLookFromParam } from './presets.js';
 import { inspectMaterials, createDebugViewController } from './diagnostics.js';
@@ -227,6 +228,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   sun: sunMode = 'drive',
   fillScale = 0.35,
   post: postMode = 'kit',
+  pools: poolOptions = {},
 } = {}) {
   if (!POST_MODES.includes(postMode)) {
     throw new Error(`createDirectedLighting: post must be 'kit', 'node' or 'none', got ${String(postMode)}. Pass post: 'kit' to let the kit render the frame, 'node' to get rig.outputNode(colour) for your own RenderPipeline, or 'none' for lighting only with your own renderer.render().`);
@@ -402,6 +404,21 @@ export function createDirectedLighting(renderer, scene, camera, {
     scene.traverse((o) => { if (!before.has(o)) owned.add(o); });
     return result;
   };
+  // Fixed point and spot pools that adopted game lights drive (rig.adoptLights). Each pool light is owned
+  // on its own so setEnabled(false) zeroes it.
+  const poolCaps = { point: quality.lampLights.dynamic, spot: 2, spotShadows: 1, ...poolOptions };
+  for (const key of ['point', 'spot', 'spotShadows']) {
+    const n = poolCaps[key];
+    if (!Number.isInteger(n) || n < 0) {
+      throw new Error(`createDirectedLighting: pools.${key} must be a whole number of lights, 0 or more, got ${String(n)}. Cause: pool sizes are fixed when the rig is created. Fix: pass e.g. pools: { point: 4, spot: 2, spotShadows: 1 }, or leave pools.${key} out for the default.`);
+    }
+  }
+  const adoptionSkips = [];
+  const adopter = createLightAdopter({ scene, ledger, caps: poolCaps, enabled: () => enabled, skips: adoptionSkips, context: ctx });
+  for (const l of [...adopter.pools.point, ...adopter.pools.spot]) {
+    owned.add(l);
+    if (l.target) owned.add(l.target);
+  }
   scene.traverse((o) => { if (!gameObjects.has(o)) owned.add(o); });
 
   // Gives the game's meshes sun shadows: on the first update and every 60th after, each mesh not
@@ -540,6 +557,28 @@ export function createDirectedLighting(renderer, scene, camera, {
     otherSuns,
     /** @internal Marks an object the kit added after construction (and its descendants) as kit-owned. */
     own,
+
+    /** The kit's fixed light pools that adopted game lights drive (sizes from the `pools` option). */
+    pools: adopter.pools,
+    /** Every `{ light, reason }` adoptLights has skipped so far ('pool full' or 'unsupported type'). */
+    adoptionSkips,
+
+    /**
+     * Hands the game's PointLights and SpotLights to the kit's fixed pools, so adding lights never
+     * recompiles shaders. Each adopted light reads 0 and stops casting shadows; the pool follows its
+     * world position, colour, intensity, distance, visibility and (spots) target, angle, penumbra and map
+     * every update, so game code that animates it keeps working. setEnabled(false) gives the lights back.
+     * Caveat: while adopted, game code that reads `light.intensity` gets 0; the value it last wrote is in
+     * `light.userData.directedLighting.intensity`. Adopting a light twice does nothing.
+     */
+    adoptLights(lights) {
+      return adopter.adopt(lights);
+    },
+
+    /** Gives adopted lights (all of them without an argument) back to the game with their last intensity. */
+    releaseLights(lights) {
+      adopter.release(lights);
+    },
 
     /** Level roots currently merged into shadow and depth proxies. */
     levels: levels.levels,
@@ -719,6 +758,8 @@ export function createDirectedLighting(renderer, scene, camera, {
       // The kit only renders with post: 'kit'; otherwise frames are counted here.
       if (!kitPost) warmup.step();
       levels.update();
+      // The raw dt, so pools fade at real-time speed even in still mode.
+      adopter.update(camera, dt);
       if (contact) contact.commit();
       if (shadowFrame++ % 60 === 0) {
         findLateSun();
@@ -763,6 +804,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (raytracing) { raytracing.dispose(); raytracing = null; }
       if (lightmapper) { lightmapper.dispose(); lightmapper = null; }
       levels.dispose();
+      adopter.release();
       debugViews.dispose();
       if (post) post.dispose();
       if (nodeGrade) nodeGrade.dispose();
