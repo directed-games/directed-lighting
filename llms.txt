@@ -13,4 +13,4 @@ Agents integrating the kit into a game: read INTEGRATION.md first. It gives the 
 ## Source
 
 - [GitHub repository](https://github.com/idnn-productions/directed-lighting): source, issues, MIT license
-- [demo/dropin.js](https://github.com/idnn-productions/directed-lighting/blob/main/demo/dropin.js): minimal coexist integration on a plain game scene
+- [demo/dropin.js](https://github.com/idnn-productions/directed-lighting/blob/main/demo/dropin.js): minimal coexist integration on a plain game scene (in the GitHub repo only; demo/ is not in the installed package)

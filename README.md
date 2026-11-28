@@ -6,11 +6,14 @@ Complete standalone WebGPU lighting, global illumination, hybrid BVH ray tracing
 
 ## Install
 
+The package is not published on npm yet. Install it from GitHub (public, no login needed) and pin a commit:
+
 ```sh
-npm install directed-lighting
-# or straight from GitHub; pin a tag or commit:
-npm install github:idnn-productions/directed-lighting#<tag>
+git ls-remote https://github.com/idnn-productions/directed-lighting HEAD   # prints "<sha>	HEAD"
+npm install github:idnn-productions/directed-lighting#<sha>
 ```
+
+Pin a tag (`#<tag>`) once release tags exist.
 
 ## Quick Start
 

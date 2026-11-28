@@ -27,18 +27,17 @@ Start with coexist. Offer take-over steps afterwards, one at a time.
 
 ## Install
 
-From npm:
+Install from GitHub. The package is not on npm yet, so do not run `npm install directed-lighting`: that name is not this kit. The repository is public, so no login or token is needed.
+
+Pin a commit, never a branch. Get the latest commit SHA, then install it:
 
 ```sh
-npm install directed-lighting
+git ls-remote https://github.com/idnn-productions/directed-lighting HEAD
+# prints "<sha>	HEAD"
+npm install github:idnn-productions/directed-lighting#<sha>
 ```
 
-Straight from GitHub. Pin a tag or commit, never a branch:
-
-```sh
-npm install github:idnn-productions/directed-lighting#<tag>
-npm install github:idnn-productions/directed-lighting#<commit-sha>
-```
+Once the repository has release tags, pin a tag instead: `npm install github:idnn-productions/directed-lighting#<tag>` (list them with `git ls-remote --tags https://github.com/idnn-productions/directed-lighting`). Once the package is published on npm, `npm install directed-lighting` also works.
 
 The package ships its source with no build step, so a git install works as is. After installing, this guide is at `node_modules/directed-lighting/INTEGRATION.md` and the types are at `node_modules/directed-lighting/types/index.d.ts`.
 
@@ -60,7 +59,12 @@ Or keep the game's own `WebGPURenderer` and give it what the kit needs:
 import * as THREE from 'three/webgpu';
 import { queryAdapterLimits } from 'directed-lighting';
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, requiredLimits: await queryAdapterLimits() });
+// Same powerPreference for the limits query and the renderer, so both use the same adapter.
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  powerPreference: 'high-performance',
+  requiredLimits: await queryAdapterLimits(undefined, 'high-performance'),
+});
 await renderer.init();
 renderer.shadowMap.enabled = true; // the kit does not turn shadow maps on itself
 ```
@@ -122,7 +126,7 @@ addEventListener('keydown', (e) => {
 
 Pick a key the game does not use (check its input code first). Open the page with `?dl-debug=1` so `npx directed-lighting check` can find the rig, or create the rig with `{ debug: true }` during the review.
 
-The complete coexist example, as it runs in the kit's own render test (`demo/dropin.js`):
+The complete coexist example, as it runs in the kit's own render test (`demo/dropin.js` in the GitHub repo; `demo/` is not in the installed package):
 
 ```js
 import * as THREE from 'three/webgpu';
@@ -189,12 +193,15 @@ Verify: `rig.sunSource` is `'game'`, `'kit'` or `'none'`. With `'add'`, check it
   ```js
   import * as THREE from 'three/webgpu';
   import { pass } from 'three/tsl';
+  import { createDirectedLighting } from 'directed-lighting';
 
+  // renderer, scene and camera are the game's (see steps 1 and 2).
   const rig = createDirectedLighting(renderer, scene, camera, { post: 'node' });
   const pipeline = new THREE.RenderPipeline(renderer);
   pipeline.outputColorTransform = false; // the kit's node tone maps and converts colour itself
   pipeline.outputNode = rig.outputNode(pass(scene, camera)); // or the game's own scene colour node
 
+  const timer = new THREE.Timer();
   renderer.setAnimationLoop(() => {
     timer.update();
     rig.update(timer.getDelta());
@@ -345,7 +352,7 @@ While disabled:
 
 Every `rig.check()` item, in report order. Each carries a `fix` to apply as written.
 
-- `sky-radius` (fail): the sky dome reaches past `camera.far`, so the far plane clips the sky. Raise `camera.far` or shrink the dome as the fix says.
+- `sky-radius` (fail): the sky dome reaches past 95% of `camera.far`, so the far plane clips the sky. Raise `camera.far` or shrink the dome as the fix says.
 - `environment` (fail): `scene.environment` is null while the rig is enabled, so materials get no sky light. Something cleared it after creation.
 - `foreign-lights-node` (fail): a game material has a `lightsNode` that leaves out a visible game light, so that light does not reach it. The kit never sets one on the game's materials; look for game code (or an older kit version) that does.
 - `actor-merged` (fail): an actor's mesh is inside a merged level shadow, so its shadow stays behind when it moves.
