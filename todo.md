@@ -4,10 +4,10 @@ Target Three.js r187 with WebGPU. Use one repeatable walk from a sunlit street i
 
 ## 1. Ship level and actor integration with a playable example
 
-- [ ] Add public methods in `src/rig.js` to attach and detach static levels and moving actors. Keep the host game in control of its camera, animation loop, and post-processing.
-- [ ] Update `prepareGLTF()` to process each material slot independently, preserve authored PBR maps and existing lights, and keep moving objects such as doors out of static shadow merges.
+- [x] Add public methods in `src/rig.js` to attach and detach static levels and moving actors. Keep the host game in control of its camera, animation loop, and post-processing.
+- [x] Update `prepareGLTF()` to process each material slot independently, preserve authored PBR maps and existing lights, and keep moving objects such as doors out of static shadow merges. (Per-slot material upgrades moved to `rig.adoptMaterials`; `prepareGLTF` no longer merges or sets `lightsNode`.)
 - [ ] Build a small game that installs the packed library and imports only public exports. Include an animated character, a hinged door, a multi-material prop, and a room that can unload and reload.
-- [ ] Verify that the door’s shadow follows it and reloading the room leaves no stale shadows or duplicate lights. Add a same-camera toggle between the game’s original lighting and the kit. Record the walk for comparison.
+- [ ] Verify that the door’s shadow follows it and reloading the room leaves no stale shadows or duplicate lights. Add a same-camera toggle between the game’s original lighting and the kit. Record the walk for comparison. (Done so far: the same-camera toggle is `rig.setEnabled`; the drop-in render test checks a moving crate's shadow follows it, and unit tests check `removeLevel` leaves no proxies. The door, room reload in a real game and the recorded walk are still to do.)
 
 ## 2. Bring local bounce and reflections into the rig
 

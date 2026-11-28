@@ -2,9 +2,19 @@
 
 ## Project structure
 
-This Three.js r187 WebGPU lighting library ships ES modules directly from `src/`. Start at `src/rig.js` for lighting orchestration and `src/shaders/` for TSL material factories. When adding a public API, update `src/index.js` and the hand-maintained declarations in `types/index.d.ts`. Expose new public module paths through `package.json` exports.
+This Three.js r187 WebGPU lighting library ships ES modules directly from `src/`. Start at `src/rig.js` for lighting orchestration and `src/shaders/` for TSL material factories.
 
-The Vite demo lives in `demo/`. Register showcase scenes in `demo/scenes/index.js`. Procedural textures and trees live in `demo/textures.js` and `demo/tree.js`. The preset CLI lives in `bin/directed-lighting.mjs`, and its look-file format is documented in `schemas/look.schema.json`.
+If you are integrating the kit into a game rather than working on it, read `INTEGRATION.md` instead.
+
+The rig (`createDirectedLighting`) coexists with a host game by default and takes over only through explicit steps. Keep these rules when changing it:
+
+- Every write to a game-owned object or setting goes through `rig.ledger` (`src/ledger.js`), so `setEnabled(false)` can restore the game's look. Objects the kit adds are in `rig.owned`, and coexist passes skip them.
+- The rig never sets `lightsNode` or `envMap` on the game's materials and never writes `camera.far`.
+- Only `rig.addLevel` merges static shadows (`src/levels.js`); actors are never merged. `prepareGLTF` no longer registers static meshes or swaps materials under a rig; `rig.adoptMaterials` and `rig.adoptLights` (`src/adopt.js`) do the take-over, and `overhaul` runs them all.
+- Options: `sun`, `post`, `overhaul`, `worldScale`, `pools`, `environment`, `autoShadows`, `fillScale`, `debug`.
+- `rig.check()` (`src/check.js`) is read-only and every item's `fix` must clear it when applied as written. A new item needs its id in `CheckId` in `types/index.d.ts` and a line in `INTEGRATION.md`. When adding a public API, update `src/index.js` and the hand-maintained declarations in `types/index.d.ts`. Expose new public module paths through `package.json` exports.
+
+The Vite demo lives in `demo/`. Register showcase scenes in `demo/scenes/index.js`. Procedural textures and trees live in `demo/textures.js` and `demo/tree.js`. The CLI (`validate`, `themes`, `check`) lives in `bin/directed-lighting.mjs`, and its look-file format is documented in `schemas/look.schema.json`.
 
 ## Development commands
 

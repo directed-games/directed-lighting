@@ -2,30 +2,53 @@
 
 Complete standalone WebGPU lighting, global illumination, hybrid BVH ray tracing, GPU lightmapping, photometric IES/Projector lights, volumetrics, look presets, diagnostics, post-processing, and TSL shader pack (`three@0.187.x`, `three/webgpu` + `three/tsl`).
 
-## Quick Start (10 Lines)
+**For AI agents:** integrating the kit into a game? Read [INTEGRATION.md](INTEGRATION.md) (shipped in the package at `node_modules/directed-lighting/INTEGRATION.md`). It has the install, the review workflow, every option and what each `rig.check()` item means. [llms.txt](llms.txt) indexes the docs.
+
+## Install
+
+```sh
+npm install directed-lighting
+# or straight from GitHub; pin a tag or commit:
+npm install github:idnn-productions/directed-lighting#<tag>
+```
+
+## Quick Start
+
+Drop the kit into an existing game. The game keeps its own lights, materials, camera and loop; the kit adds sky, sun shadows, sky reflections, atmosphere and post around them (coexist mode).
 
 ```js
+import * as THREE from 'three/webgpu';
 import { createRenderer, createDirectedLighting } from 'directed-lighting';
 
 const { renderer } = await createRenderer();
-const rig = createDirectedLighting(renderer, scene, camera, {
-  preset: 'high',
-  look: 'cathedral-chiaroscuro',
-  enableAutoScaler: true,
-});
-rig.prepareGLTF(gltf); // auto-wires shadows, IBL, glass/water/foliage & path-tracer stand-ins
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
 
+// The game's scene, camera and lights, as they were before the kit.
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000);
+// ...the game's meshes and lights...
+
+const rig = createDirectedLighting(renderer, scene, camera);
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyB') rig.setEnabled(!rig.enabled); // before/after toggle
+});
+
+const timer = new THREE.Timer();
 renderer.setAnimationLoop(() => {
-  rig.update(clock.getDelta());
+  timer.update();
+  rig.update(timer.getDelta());
   rig.render();
 });
 ```
 
+Then run `rig.check()` and apply each `fix` until `ok` is true. Options (`sun`, `post`, `overhaul`, `worldScale`, `pools`, ...) and the take-over steps (`addLevel`, `addActor`, `adoptLights`, `adoptMaterials`) are in [INTEGRATION.md](INTEGRATION.md).
+
 ## What's Inside
 
 - **Turnkey Facade & glTF Auto-Wirer (`directed-lighting/rig`)**:
-  - `createDirectedLighting(renderer, scene, camera, opts)` — single-call orchestrator for sky, daylight, weather, post, volumetrics, auto-exposure, auto-scaler, hybrid BVH ray tracing, GPU lightmapping, path-tracing wipe, and `.dispose()`.
-  - `prepareGLTF(gltfOrRoot, rig, rules)` — sets shadow flags, wires `userData.trace` and (without a rig) IBL (never `lightsNode`, so your own lights stay visible), lists opaque meshes in `staticMeshes` (pass static roots to `rig.addLevel` to merge, and moving objects to `rig.addActor`), extracts emissive sources, and upgrades glass/water/foliage materials.
+  - `createDirectedLighting(renderer, scene, camera, opts)` — single-call orchestrator for sky, daylight, weather, post, volumetrics, auto-exposure, auto-scaler, hybrid BVH ray tracing, GPU lightmapping, path-tracing wipe, and `.dispose()`. Coexists with the game by default; `rig.check()` reports the integration with a fix per item, and `rig.setEnabled(false)` restores the game's own look.
+  - `prepareGLTF(gltfOrRoot, rig, rules)` — sets shadow flags, wires `userData.trace` and (without a rig) IBL (never `lightsNode`, so your own lights stay visible), lists opaque meshes in `staticMeshes` (pass static roots to `rig.addLevel` to merge, and moving objects to `rig.addActor`), extracts emissive sources, and detects glass/water/foliage slots (with a rig, hand them over with `rig.adoptMaterials`; without one they are upgraded in place).
 - **Artist Look Workflow (`directed-lighting/presets`, `schemas/look.schema.json`)**:
   - `LOOK_THEMES` — 7 curated themes (`desert-cinema`, `cyberpunk-wet`, `nordic-fog`, `cathedral-chiaroscuro`, `studio-neutral`, `bleach-bypass`, `golden-hour`).
   - `serializeLook`, `applyLookPreset`, `validateLookPreset`, `encodeLookToParam`, `decodeLookFromParam` — one-click JSON export/import and `?look=...` share links with zero shader reloads.

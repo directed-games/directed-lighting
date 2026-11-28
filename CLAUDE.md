@@ -9,10 +9,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```sh
-npm test                                  # vitest run (unit tests in tests/lighting.test.js, no GPU)
+npm test                                  # vitest run (unit tests in tests/*.test.js, no GPU; rig tests in tests/dropin.test.js)
 npx vitest run -t "builds a 3D grading"   # single unit test by name substring
 npx vitest                                # watch mode
-npm run test:render                       # render smoke test: every scene in headless Chrome + WebGPU
+npm run test:render                       # render tests in headless Chrome + WebGPU: every demo scene, plus the drop-in page
 node --test --test-name-pattern="fog-monolith" tests/render/   # single render case
 npm run dev                               # demo at http://127.0.0.1:8785/ (Vite root is demo/)
 npm run build:demo                        # demo -> dist-demo/ (gitignored)
@@ -24,7 +24,7 @@ There is no linter, formatter, or type-check script.
 
 The unit tests run in Node with no GPU. They build TSL node graphs, materials, pools, and LUTs and assert on structure and uniform values, but **nothing is ever rendered**. `createPost` can be built there with a stub renderer (`{ contextNode: null }`), so pipeline structure is unit-testable.
 
-Shader compile failures and WebGPU validation errors only show up in `npm run test:render` (`tests/render/scenes.test.mjs`, `node:test` + `playwright-core` driving the installed Google Chrome). It starts its own Vite server, loads each scene and preset, and fails on any console error, uncaught exception, failed request, or three.js "deprecated" / "has been removed" warning. `meanLuma(page)` in that file reads the presented frame back for coarse brightness assertions. Run it after any change to shaders, materials, lights, or the post pipeline, and add a case when adding a scene or a pipeline branch. It checks for errors, not for correct pixels; look at the demo for that.
+Shader compile failures and WebGPU validation errors only show up in `npm run test:render` (`tests/render/scenes.test.mjs` for the demo scenes, `tests/render/dropin.test.mjs` for the kit dropped into a plain game scene through public exports (`demo/dropin.html`); `node:test` + `playwright-core` driving the installed Google Chrome, shared setup in `tests/render/harness.mjs`). It starts its own Vite server, loads each scene and preset, and fails on any console error, uncaught exception, failed request, or three.js "deprecated" / "has been removed" warning. `meanLuma(page)` in `harness.mjs` reads the presented frame back for coarse brightness assertions. Run it after any change to shaders, materials, lights, or the post pipeline, and add a case when adding a scene or a pipeline branch. It checks for errors, not for correct pixels; look at the demo for that.
 
 Two tests act as structural guards:
 - *self-containment* scans every `.js`/`.html` under the repo (except `node_modules`, `dist-demo`) and fails on any relative import that resolves outside the package root.
@@ -37,6 +37,17 @@ Two tests act as structural guards:
 - `window.__directedLighting` exposes `ctx`, `renderer`, `scene`, `sky`, `daylight`, `weather`, `post`, `mirror`, `ui`, and `audit()`, which returns a JSON snapshot of renderer, lights, shadow, post, and last-frame draw-call state.
 
 ## Architecture
+
+### Rig: coexist by default, take over in steps (`src/rig.js`)
+
+`createDirectedLighting` is the drop-in entry for other people's games; `INTEGRATION.md` (shipped in the package, with `llms.txt`) is the agent-facing guide to it. Keep that guide, `types/index.d.ts` and the code in step when changing the rig. Rules the rig relies on:
+
+- **Ledger (`src/ledger.js`).** Every write to a game-owned object or setting (scene environment and fog, game lights, shadow flags, material slots, renderer tone mapping and exposure, mip bias) goes through `rig.ledger.set` or `ledger.add({ apply, revert, target })`, never a direct assignment. `setEnabled(false)` is `ledger.revert()` plus hiding `rig.owned`; `setEnabled(true)` reapplies. A direct write is a before/after toggle bug. `ledger.forget(target)` drops records for unloaded objects.
+- **`rig.owned`.** Every object the kit added to the scene (sky, sun, pools, proxies, contact shadows). Coexist passes (auto shadows, fill dimming, late sun search, overhaul, `check()`) skip owned objects; anything the kit adds after creation must be added with `rig.own(object)`.
+- **Coexist.** The rig never sets `lightsNode` or `envMap` on the game's materials (the sky arrives through `scene.environment`), never writes `camera.far` (the dome fits inside it), and respects a game `scene.environment` or fog (`rig.respected`). Options: `sun: 'drive'|'add'|'none'`, `post: 'kit'|'node'|'none'`, `overhaul`, `worldScale`, `pools`, `environment`, `autoShadows`, `fillScale`, `debug`.
+- **Levels and actors (`src/levels.js`).** Only `rig.addLevel(root)` merges into shadow/depth proxies; `removeLevel` disposes them and restores flags; actors are never merged and get contact-shadow footprints. `prepareGLTF` no longer registers static meshes or swaps materials under a rig: it sets shadow flags, trace stand-ins and lists `detected` slots. Material swaps are `rig.adoptMaterials` (`src/adopt.js`).
+- **Take-over (`src/adopt.js`).** `adoptLights` zeroes each game light through a ledger entry and drives a fixed pool slot from it live; pool sizes come from the `pools` option at creation. `overhaul` runs adoptMaterials, adoptLights, addActor, addLevel (in that order) at creation and on each later `rig.prepareGLTF` root.
+- **`rig.check()` (`src/check.js`).** Read-only: it must never write to the scene, game objects or ledger. Each item is `{ id, status, message, fix }`, and `fix` must be an instruction an agent can apply as written that clears the item. A new item needs its id in `CheckId` in `types/index.d.ts` and a line in `INTEGRATION.md` Troubleshooting. `debug: true` or `?dl-debug=1` publishes the rig on `globalThis.__directedLighting` for `npx directed-lighting check`.
 
 ### Shared uniform context (`src/context.js`)
 

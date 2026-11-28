@@ -1,0 +1,16 @@
+# directed-lighting
+
+> Drop-in WebGPU lighting kit for three.js r187 games: sky, sun shadows, sky reflections, atmosphere and post that coexist with a game's own lights, materials, camera and loop, plus opt-in take-over steps and a machine-readable rig.check().
+
+Agents integrating the kit into a game: read INTEGRATION.md first. It gives the install, the recommended worktree-to-review workflow, every createDirectedLighting option, and what each rig.check() item means.
+
+## Docs
+
+- [INTEGRATION.md](INTEGRATION.md): step-by-step agent guide (install, coexist, options, take-over, before/after toggle, headless check, troubleshooting)
+- [README.md](README.md): overview, quick start and module list
+- [types/index.d.ts](types/index.d.ts): hand-maintained type declarations with every option, rig method and caveat
+
+## Source
+
+- [GitHub repository](https://github.com/idnn-productions/directed-lighting): source, issues, MIT license
+- [demo/dropin.js](https://github.com/idnn-productions/directed-lighting/blob/main/demo/dropin.js): minimal coexist integration on a plain game scene

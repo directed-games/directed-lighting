@@ -63,6 +63,8 @@
     "schemas",
     "types",
     "README.md",
+    "INTEGRATION.md",
+    "llms.txt",
     "LICENSE"
   ],
   "scripts": {

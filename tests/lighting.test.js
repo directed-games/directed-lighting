@@ -152,6 +152,13 @@ describe('standalone package self-containment', () => {
     }
     expect(escapes).toEqual([]);
   });
+
+  it('ships the agent guide in the package', () => {
+    const pkg = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8'));
+    expect(pkg.files).toEqual(expect.arrayContaining(['INTEGRATION.md', 'llms.txt']));
+    const guide = readFileSync(join(PKG_ROOT, 'INTEGRATION.md'), 'utf8');
+    for (const term of ["sun: 'drive'", "post: 'node'", 'overhaul', 'rig.check()', 'setEnabled', 'github:idnn-productions/directed-lighting#']) expect(guide).toContain(term);
+  });
 });
 
 describe('context isolation', () => {
