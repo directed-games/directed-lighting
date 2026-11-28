@@ -228,7 +228,14 @@ export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, li
   sun?: THREE.DirectionalLight | false | null;
   /** Records every write on a passed-in `sun`. */
   ledger?: Ledger | null;
-}): any; // includes setExposureScale(k: number): scales sun intensity (also in every setLight) and uniforms.gain by k
+}): Sky;
+export interface Sky {
+  /** Scales the sun intensity (now and in every setLight) and `uniforms.gain` by `k`; never compounds. */
+  setExposureScale(k: number): void;
+  /** The scale last passed to setExposureScale (1 by default). */
+  readonly exposureScale: number;
+  [key: string]: any;
+}
 export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { dispose(): void };
 
 export const STARFIELD_DEFAULTS: {

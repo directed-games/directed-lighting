@@ -553,6 +553,11 @@ describe('post option', () => {
     const before = rig.post;
     expect(before.sun).toBe(rig.sky.sun);
     before.gradeAmount.value = 0.4;
+    const lut = new THREE.Data3DTexture(new Float32Array(16 * 16 * 16 * 4), 16, 16, 16);
+    before.setCustomLUT(lut, 16);
+    rig.daylight.setExposure(1.7);
+    const exposure = rig.renderer.toneMappingExposure;
+    const passGone = vi.spyOn(before.scenePass.renderTarget, 'dispose');
     const late = new THREE.DirectionalLight('#fff', 3); late.castShadow = true; scene.add(late);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     rig.update(1 / 60);
@@ -561,5 +566,23 @@ describe('post option', () => {
     expect(rig.post).not.toBe(before);
     expect(rig.post.sun).toBe(late);
     expect(rig.post.gradeAmount.value).toBeCloseTo(0.4);
+    expect(rig.post.customLut.activeTexture).toBe(lut);
+    expect(rig.post.customLut.size.value).toBe(16);
+    expect(rig.renderer.toneMappingExposure).toBeCloseTo(exposure);
+    expect(passGone).toHaveBeenCalled();
+  });
+  it('frees every pass render target on createPost dispose', () => {
+    const { rig } = makeTestRig({ preset: 'high' });
+    const targets = [];
+    const seen = new Set(), stack = [rig.post.pipeline.outputNode, rig.post.scenePass.contextNode];
+    while (stack.length) {
+      const n = stack.pop();
+      if (!n || !n.isNode || seen.has(n)) continue;
+      seen.add(n); stack.push(...n.getChildren());
+      if (n.isPassNode || n.isRTTNode) targets.push(vi.spyOn(n.renderTarget, 'dispose'));
+    }
+    expect(targets.length).toBeGreaterThan(1);
+    rig.post.dispose();
+    for (const spy of targets) expect(spy).toHaveBeenCalled();
   });
 });

@@ -334,7 +334,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   if (postMode === 'node') applyTone(renderer, toneName, postConfig, ledger);
   // Shared by every rig.outputNode() graph and by looks, so grade changes reach all of them.
   const nodeGrade = postMode === 'node' ? createPostGrade(postConfig) : null;
-  // The post looks and audit see: the kit's post, or the node graph's grade uniforms.
+  // The post looks read and write: the kit's post, or the node graphs' shared grade uniforms.
+  // audit() takes the kit's post only, since it also reads sharpness, which node graphs lack.
   const lookPost = () => post || nodeGrade;
 
   // post: 'none' leaves the renderer's exposure alone: daylight exposes a private target, and
@@ -452,6 +453,8 @@ export function createDirectedLighting(renderer, scene, camera, {
     }
     old.dispose();
     post = next;
+    // createPost reset the renderer's exposure to the bare tone base; put back daylight's hour, gain and adaptation.
+    daylight.setAdaptation(daylight.adaptation);
   };
 
   // sun: 'drive' without a game sun at creation: watch for one on the shadow-scan cadence and switch once.

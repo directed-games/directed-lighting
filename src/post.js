@@ -165,6 +165,30 @@ export function applyTone(renderer, tone = POST.tone, configOverrides = null, le
   write('toneMappingExposure', P.exposure[tone] ?? 1);
 }
 
+// Lights, shadows, PMREM and reflector nodes belong to the scene, not to the post graph.
+const SCENE_OWNED = [THREE.ShadowNode, THREE.AnalyticLightNode, THREE.PMREMNode, THREE.ReflectorNode];
+
+/**
+ * Frees every render target the post graph under `roots` built: pass, RTT and display nodes
+ * (bloom, GTAO, SSS, SSR, SSGI, TRAA, SMAA, FSR, blurs, god rays). `RenderPipeline.dispose()` only
+ * frees its own quad material, so without this a rebuilt post leaks the old one's targets.
+ */
+function disposeGraph(roots) {
+  const seen = new Set();
+  const stack = [...roots];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || !n.isNode || seen.has(n)) continue;
+    seen.add(n);
+    for (const child of n.getChildren()) stack.push(child);
+  }
+  for (const n of seen) {
+    if (n.dispose === THREE.Node.prototype.dispose) continue;
+    if (SCENE_OWNED.some((Type) => Type && n instanceof Type)) continue;
+    n.dispose();
+  }
+}
+
 // Selective bloom over `colour`; returns the summed colour and the bloom pass.
 function addBloom(colour, P, ctx, scale = 1) {
   const bloomPass = bloom(colour, ctx.hourly.bloom.mul(ctx.hourly.bloomGain), P.bloom.radius, P.bloom.threshold);
@@ -584,6 +608,10 @@ export function createPost(renderer, scene, camera, quality = {}, {
       pipeline.render();
     },
     dispose() {
+      disposeGraph([
+        pipeline.outputNode, scenePass, scenePass.contextNode, prePass, aoPass,
+        volumetricCtrl && volumetricCtrl.volPass, godraysCtrl && godraysCtrl.godraysNode,
+      ]);
       customLut.dispose();
       pipeline.dispose && pipeline.dispose();
     },
