@@ -57,6 +57,37 @@ describe("worldScale", () => {
   });
 });
 
+describe('worldScale details', () => {
+  it('scales reach, sun distance, lift and the CSM maxFar/margin', () => {
+    const { rig } = makeTestRig({ worldScale: 100 });
+    const base = makeTestRig().rig;
+    expect(rig.sky.sun.shadow.camera.right).toBeCloseTo(base.sky.sun.shadow.camera.right * 100);
+    const dist = (r) => r.sky.sun.position.distanceTo(r.sky.sun.target.position);
+    expect(dist(rig)).toBeCloseTo(dist(base) * 100, 3);
+    expect(rig.contact.config.lift).toBeCloseTo(base.contact.config.lift * 100, 5);
+    const csm = rig.sky.sun.shadow.shadowNode, baseCsm = base.sky.sun.shadow.shadowNode;
+    if (csm && baseCsm) {
+      expect(csm.maxFar).toBeCloseTo(baseCsm.maxFar * 100);
+      expect(csm.lightMargin).toBeCloseTo(baseCsm.lightMargin * 100);
+    }
+  });
+  it('caps the dome at dome * worldScale or 0.9 * camera.far', () => {
+    const wide = makeTestRig({ worldScale: 100, far: 1e7 });
+    expect(wide.rig.sky.radius).toBeCloseTo(wide.rig.sky.atmosphere.dome * 100);
+    const tight = makeTestRig({ worldScale: 100, far: 2000 });
+    expect(tight.rig.sky.radius).toBeCloseTo(1800);
+  });
+  it('keeps the daylight hour cycle density divided by worldScale', () => {
+    const { rig } = makeTestRig({ worldScale: 100 });
+    const base = makeTestRig().rig;
+    for (const h of [0, 8, 14.3, 17.7]) {
+      rig.daylight.setHour(h, { refreshEnv: false });
+      base.daylight.setHour(h, { refreshEnv: false });
+      expect(rig.sky.uniforms.density.value).toBeCloseTo(base.sky.uniforms.density.value / 100, 8);
+    }
+  });
+});
+
 describe("worldScale haze cards", () => {
   it("scales haze card size with worldScale", () => {
     const widthOf = (opts) => {

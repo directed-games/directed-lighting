@@ -208,8 +208,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const midPt = eye.add(ray.mul(0.45));
     const wDir = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
     const windDrift = vec3(wDir.x.mul(0.45), 0.02, wDir.y.mul(0.45)).mul(time);
-    const bank = mx_fractal_noise_float(midPt.mul(0.045).sub(windDrift), 3, 2.0, 0.5).mul(0.5).add(0.5);
-    const lowBand = float(1).sub(smoothstep(1.0, 14.0, midPt.y));
+    const bank = mx_fractal_noise_float(midPt.mul(0.045 / WS).sub(windDrift), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const lowBand = float(1).sub(smoothstep(1.0 * WS, 14.0 * WS, midPt.y));
     const modulated = amount.mul(mix(float(1), bank.mul(1.35).add(0.35), u.fogNoise.mul(lowBand)));
     return float(1).sub(exp(modulated.negate())).clamp(0, A.max);
   });
