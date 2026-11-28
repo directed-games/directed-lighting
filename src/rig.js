@@ -226,9 +226,10 @@ export function createDirectedLighting(renderer, scene, camera, {
 
   const sky = createSky(scene, renderer, skyConfig, quality, { worldScale });
   // createSky writes scene.fogNode directly; put the game's value back and re-apply ours through the ledger.
+  // A classic scene.fog counts as the game's fog too: a non-null fogNode would render in its place.
   const kitFog = scene.fogNode;
   scene.fogNode = gameFog;
-  if (gameFog) respected.fog = true;
+  if (gameFog || scene.fog) respected.fog = true;
   else if (kitFog) ledger.set(scene, 'fogNode', kitFog);
   // Keep the dome inside the game's far plane (camera.far is read, never written).
   let fittedFar = null;

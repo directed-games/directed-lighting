@@ -129,6 +129,14 @@ describe('coexist core', () => {
     expect(glass.castShadow).toBe(false);
     expect(rig.sky.dome.castShadow).toBe(false);
   });
+  it('leaves a game classic scene.fog in place', () => {
+    const scene = new THREE.Scene(), own = new THREE.Fog(0x888888, 1, 100);
+    scene.fog = own;
+    const { rig } = makeTestRig({ scene });
+    expect(scene.fogNode).toBeFalsy();
+    expect(scene.fog).toBe(own);
+    expect(rig.respected.fog).toBe(true);
+  });
   it('leaves envMap alone when the game set its own environment', () => {
     const scene = new THREE.Scene(), own = new THREE.DataTexture(new Uint8Array(4), 1, 1);
     scene.environment = own;
