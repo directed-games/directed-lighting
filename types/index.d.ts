@@ -579,7 +579,16 @@ export function prepareGLTF(gltfOrRoot: any, rig?: any, options?: any): {
   upgradedMaterials: Array<{ mesh: THREE.Object3D; from: any; to: any; kind: string }>;
   report: ReturnType<typeof inspectMaterials>;
 };
-export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: any): any;
+export interface Ledger {
+  set(target: object, key: string, value: any): void;
+  add(entry: { apply(): void; revert(): void }): void;
+  revert(): void;
+  reapply(): void;
+  has(target: object, key: string): boolean;
+  original(target: object, key: string): any;
+}
+export function createLedger(): Ledger;
+export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: { environment?: 'sky' | THREE.Texture; [key: string]: any }): any;
 
 // Shaders
 export const BAKED_FLOOR: { occlusion: number; sky: number };

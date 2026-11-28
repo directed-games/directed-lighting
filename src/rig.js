@@ -196,6 +196,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   skyConfig = undefined,
   postConfig = undefined,
   context: userCtx = null,
+  environment = 'sky',
 } = {}) {
   const ctx = userCtx || createLightingContext();
   const presetKey = query && QUALITY_PRESETS[query.get('quality')] ? query.get('quality') : (QUALITY_PRESETS[preset] ? preset : 'high');
@@ -209,6 +210,10 @@ export function createDirectedLighting(renderer, scene, camera, {
   }
 
   const sky = createSky(scene, renderer, skyConfig, quality);
+  if (environment !== 'sky' && !(environment && environment.isTexture)) {
+    throw new Error(`createDirectedLighting: environment must be 'sky' or a THREE.Texture, got ${String(environment)}. Pass environment: 'sky' for the built-in PMREM sky capture, or a loaded THREE.Texture to use your own.`);
+  }
+  if (environment !== 'sky') sky.environment = () => environment;
   const env = sky.environment();
   const volumetricScene = userVolumetricScene || new THREE.Scene();
   const occlusionScene = new THREE.Scene();
