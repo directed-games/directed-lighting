@@ -308,7 +308,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     }
   }
 
-  const followed = new THREE.Vector3();
+  const followed = new THREE.Vector3(), centred = new THREE.Vector3();
   const aim = new THREE.Vector3(), from = new THREE.Vector3();
   // Sets `object`'s local position so it sits at `world`, whatever its parent's transform.
   const place = (object, world) => {
@@ -320,8 +320,13 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       parent.worldToLocal(object.position);
     }
   };
-  function follow(target) {
+  /**
+   * Centres the sun's shadow on `target` and the dome and starfield on `eye` (default `target`). Pass the
+   * camera's world position as `eye`: the dome only fits inside camera.far when it is centred on the camera.
+   */
+  function follow(target, eye = target) {
     followed.copy(target);
+    centred.copy(eye);
     const snap = (reach * 2) / shadowMap * 4;
     aim.set(Math.round(target.x / snap) * snap, 0, Math.round(target.z / snap) * snap);
     from.copy(aim).addScaledVector(sunDir, 200 * WS);
@@ -329,8 +334,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     place(sun, from);
     sun.target.updateMatrixWorld();
     sun.updateMatrixWorld();
-    dome.position.copy(target);
-    if (starfield) starfield.follow(target);
+    dome.position.copy(eye);
+    if (starfield) starfield.follow(eye);
   }
   follow(new THREE.Vector3());
 
@@ -397,7 +402,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       scene.remove(removed, removed.target);
       if (removed.shadow) removed.shadow.dispose();
     }
-    follow(followed);
+    follow(followed, centred);
     return removed;
   }
 

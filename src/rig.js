@@ -226,7 +226,8 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
  *   look: 'cathedral-chiaroscuro',
  * });
  * rig.prepareGLTF(gltf);
- * renderer.setAnimationLoop(() => { rig.update(clock.getDelta()); rig.render(); });
+ * const timer = new THREE.Timer();
+ * renderer.setAnimationLoop(() => { timer.update(); rig.update(timer.getDelta()); rig.render(); });
  * ```
  */
 export function createDirectedLighting(renderer, scene, camera, {
@@ -427,7 +428,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   let pathtraced = null;
   let lightmapper = null;
   let lastFrameMs = typeof performance !== 'undefined' ? performance.now() : 0;
-  const defaultFollow = new THREE.Vector3();
+  // The camera's world position each update: the dome is centred on it, and by default the sun shadow too.
+  const eye = new THREE.Vector3();
   // How often each entry point ran since creation (overhaul's own take-over calls count too); read by check().
   const calls = { update: 0, render: 0, adoptLights: 0, adoptMaterials: 0, addLevel: 0, addActor: 0 };
 
@@ -946,7 +948,12 @@ export function createDirectedLighting(renderer, scene, camera, {
       return lightmapper;
     },
 
-    update(dt = 1 / 60, { target = defaultFollow } = {}) {
+    /**
+     * Advances the kit one frame. The sky dome and starfield are centred on the camera every call, so they
+     * stay inside camera.far wherever the camera goes. `target` centres the sun's shadow map (for example on
+     * the player); without it the shadow follows the camera too.
+     */
+    update(dt = 1 / 60, { target = null } = {}) {
       calls.update++;
       const now = typeof performance !== 'undefined' ? performance.now() : lastFrameMs + dt * 1000;
       const frameMs = now - lastFrameMs;
@@ -962,7 +969,8 @@ export function createDirectedLighting(renderer, scene, camera, {
         autoScaler.sample(frameMs, now);
       }
       fitSky();
-      sky.follow(target);
+      camera.getWorldPosition(eye);
+      sky.follow(target || eye, eye);
       if (raytracing) raytracing.update(sky.sunDir);
       if (autoExposure.enabled && !pathtraced) {
         const estLuma = 0.2 + sky.uniforms.air.value * 0.45;

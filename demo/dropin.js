@@ -95,6 +95,11 @@ async function start() {
     crate,
     /** Turns the game's point light on or off. */
     setLamp(on) { lamp.visible = !!on; },
+    /** Moves the camera and the point it looks at by (x, y, z) from where they started, as a game camera following a player would. */
+    moveCamera(x, y, z) {
+      camera.position.set(7 + x, 4 + y, 9 + z);
+      camera.lookAt(x, 1 + y, z);
+    },
     /** Moves the crate along x, as game code would. */
     moveCrate(x) { crate.position.x = x; },
     /** Adds a mirror-like metal box after setup, as a game spawning an object would. */

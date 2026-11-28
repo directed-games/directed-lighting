@@ -103,7 +103,7 @@ renderer.setAnimationLoop(() => {
 });
 ```
 
-Call `rig.update(dt)` once per frame. To keep the sun's shadow centred on the player, pass a target: `rig.update(dt, { target: player.position })`. `THREE.Clock` is deprecated in r187; use `THREE.Timer`. If the game has its own `RenderPipeline` or its own post, see [`post`](#post).
+Call `rig.update(dt)` once per frame, after the game has moved the camera. Each call centres the sky dome and stars on the camera, so the sky stays inside `camera.far` wherever the camera goes, and centres the sun's shadow map on the camera too. To centre the shadow on the player instead, pass a target: `rig.update(dt, { target: player.position })` (the sky still follows the camera). `THREE.Clock` is deprecated in r187; use `THREE.Timer`. If the game has its own `RenderPipeline` or its own post, see [`post`](#post).
 
 ### 4. Optional: mark static and moving parts
 
@@ -352,7 +352,7 @@ While disabled:
 
 Every `rig.check()` item, in report order. Each carries a `fix` to apply as written.
 
-- `sky-radius` (fail): the sky dome reaches past 95% of `camera.far`, so the far plane clips the sky. Raise `camera.far` or shrink the dome as the fix says.
+- `sky-radius` (fail): the far side of the sky dome (its radius plus its distance from the camera) reaches past 95% of `camera.far`, so the far plane clips the sky. If the dome is off-centre, `rig.update(dt)` is not running every frame after the camera moves; otherwise raise `camera.far` or shrink the dome as the fix says.
 - `environment` (fail): `scene.environment` is null while the rig is enabled, so materials get no sky light. Something cleared it after creation.
 - `foreign-lights-node` (fail): a game material has a `lightsNode` that leaves out a visible game light, so that light does not reach it. The kit never sets one on the game's materials; look for game code (or an older kit version) that does.
 - `actor-merged` (fail): an actor's mesh is inside a merged level shadow, so its shadow stays behind when it moves.

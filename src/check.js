@@ -23,10 +23,19 @@ function materialsOf(mesh) {
 
 function checkSkyRadius(rig) {
   const radius = rig.sky.radius, far = rig.camera.far;
-  if (radius <= 0.95 * far) return pass('sky-radius', `The sky dome (radius ${round(radius)}) fits inside camera.far (${round(far)}).`);
+  // The dome's far side is radius + offset from the camera. Read from matrixWorld, so nothing is updated here.
+  const eye = new THREE.Vector3().setFromMatrixPosition(rig.camera.matrixWorld);
+  const offset = eye.distanceTo(rig.sky.dome.position);
+  const reach = radius + offset;
+  if (reach <= 0.95 * far) return pass('sky-radius', `The sky dome (radius ${round(radius)}, centred ${round(offset)} from the camera) fits inside camera.far (${round(far)}).`);
+  if (radius <= 0.95 * far) {
+    return flag('sky-radius', 'fail',
+      `The sky dome is centred ${round(offset)} units from the camera, so its far side (${round(reach)}) reaches past 95% of camera.far (${round(far)}) and the far plane clips the sky.`,
+      'Call rig.update(dt) once per frame, after the camera moves and before rendering; it centres the sky on the camera.');
+  }
   return flag('sky-radius', 'fail',
     `The sky dome (radius ${round(radius)}) reaches past 95% of camera.far (${round(far)}), so the far plane clips the sky.`,
-    `Set camera.far to at least ${Math.ceil(radius / 0.9)} (sky radius ${round(radius)} / 0.9) and call camera.updateProjectionMatrix(), or call rig.sky.setRadius(${round(0.9 * far)}) (0.9 * camera.far).`);
+    `Set camera.far to at least ${Math.ceil(reach / 0.9)} ((sky radius ${round(radius)} + camera offset ${round(offset)}) / 0.9) and call camera.updateProjectionMatrix(), or call rig.sky.setRadius(${round(Math.max(0, 0.9 * far - offset))}) (0.9 * camera.far - camera offset).`);
 }
 
 function checkEnvironment(rig) {

@@ -56,6 +56,36 @@ describe('sky fits the camera', () => {
     rig.update(1 / 60);
     expect(camera.far).toBe(1000);
   });
+  it('centres the dome and starfield on a camera far from the origin, and aims the sun shadow there', () => {
+    const { rig, camera } = makeTestRig({ far: 1000 });
+    camera.position.set(500, 20, -300);
+    rig.update(1 / 60);
+    const eye = camera.getWorldPosition(new THREE.Vector3());
+    expect(rig.sky.dome.position.distanceTo(eye)).toBeLessThan(1e-6);
+    expect(rig.sky.starfield.uniforms.origin.value.distanceTo(eye)).toBeLessThan(1e-6);
+    const aim = rig.sky.sun.target.getWorldPosition(new THREE.Vector3());
+    expect(Math.hypot(aim.x - eye.x, aim.z - eye.z)).toBeLessThan(2);
+    expect(rig.check().items.find((i) => i.id === 'sky-radius').status).toBe('pass');
+  });
+  it('keeps the dome on the camera when update gets a shadow target', () => {
+    const { rig, camera } = makeTestRig({ far: 1000 });
+    camera.position.set(500, 20, -300);
+    const player = new THREE.Vector3(480, 0, -290);
+    rig.update(1 / 60, { target: player });
+    expect(rig.sky.dome.position.distanceTo(camera.position)).toBeLessThan(1e-6);
+    const aim = rig.sky.sun.target.getWorldPosition(new THREE.Vector3());
+    expect(Math.hypot(aim.x - player.x, aim.z - player.z)).toBeLessThan(2);
+  });
+  it('fails sky-radius when the camera moved away from the dome centre, and update() clears it', () => {
+    const { rig, camera } = makeTestRig({ far: 1000 });
+    rig.update(1 / 60);
+    camera.position.set(500, 20, -300); camera.updateMatrixWorld();
+    const i = rig.check().items.find((x) => x.id === 'sky-radius');
+    expect(i.status).toBe('fail');
+    expect(i.fix).toMatch(/rig\.update\(dt\)/);
+    rig.update(1 / 60);
+    expect(rig.check().items.find((x) => x.id === 'sky-radius').status).toBe('pass');
+  });
 });
 
 describe("worldScale", () => {

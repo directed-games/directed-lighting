@@ -23,6 +23,9 @@ const SKY = [0, 0, 1, 0.15];
 const LAMP = [0.3, 0.45, 0.6, 0.8];
 const CRATE_SHADOW = [0.51, 0.6, 0.555, 0.625];
 const METAL_BOX = [0.5, 0.53, 0.58, 0.72];
+// Centre-top of the frame, sky only, where the far side of a dome left at the origin is clipped once the
+// camera is 300 units out (far = 1000): measured 4.6 with the dome at the origin, 206 centred on the camera.
+const FAR_SKY = [0.35, 0.05, 0.65, 0.25];
 
 // Frame-to-frame noise on this page: about 0.55 mean absolute luma over the whole frame, and under 0.15
 // in each region's mean. Measured values: sky 183.6, lamp on/off difference 49, shadow region 210 -> 223.7
@@ -63,6 +66,24 @@ test('sky is visible with camera.far = 1000', async () => {
     assert.deepEqual(await settledProblems(opened), []);
   } finally {
     await opened.page.close();
+  }
+});
+
+test('the sky stays visible with the camera 300 units from the origin', async () => {
+  const opened = await openDropIn('far=1000');
+  const { page } = opened;
+  try {
+    // Straight back along the view direction (7, 0, 9), so the far side of a dome left at the origin is
+    // about 900 + 300 units ahead: past far = 1000, which would render that part of the sky black.
+    await page.evaluate(() => window.__dropin.moveCamera(7 * 300 / Math.hypot(7, 9), 0, 9 * 300 / Math.hypot(7, 9)));
+    await renderFrames(page, FRAMES);
+    const sky = await regionLuma(page, FAR_SKY);
+    assert.ok(sky > SKY_MIN, `with the camera 300 units out the centre-top of the frame has mean luma ${sky.toFixed(1)} (want > ${SKY_MIN}); the sky dome is not centred on the camera?`);
+    const report = await page.evaluate(() => window.__directedLighting.check());
+    assert.equal(report.items.find((i) => i.id === 'sky-radius').status, 'pass');
+    assert.deepEqual(await settledProblems(opened), []);
+  } finally {
+    await page.close();
   }
 });
 

@@ -235,6 +235,8 @@ export interface Sky {
   setExposureScale(k: number): void;
   /** The scale last passed to setExposureScale (1 by default). */
   readonly exposureScale: number;
+  /** Centres the sun's shadow on `target` and the dome and starfield on `eye` (default `target`; pass the camera's world position so the dome fits inside camera.far). */
+  follow(target: THREE.Vector3, eye?: THREE.Vector3): void;
   [key: string]: any;
 }
 export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { dispose(): void };
@@ -790,6 +792,12 @@ export interface DirectedLightingRig {
   readonly calls: { readonly update: number; readonly render: number; readonly adoptLights: number; readonly adoptMaterials: number; readonly addLevel: number; readonly addActor: number };
   /** True while `light` is adopted into the kit's pools. */
   isAdopted(light: THREE.Light): boolean;
+  /**
+   * Advances the kit one frame; call it once per frame after the camera moves. Centres the sky dome and stars
+   * on the camera's world position (so they stay inside camera.far) and the sun's shadow map on `target`,
+   * or on the camera when no target is given.
+   */
+  update(dt?: number, options?: { target?: THREE.Vector3 | null }): void;
   /** Read-only integration report (see `runChecks`); writes nothing to the scene, the game's objects or the ledger. */
   check(): CheckReport;
   [key: string]: any;
