@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
 import { float } from 'three/tsl';
 import { createLedger } from '../src/ledger.js';
+import { SHADOW_ONLY } from '../src/shadows.js';
 import { makeTestRig } from './helpers/rig.js';
 
 describe('ledger', () => {
@@ -308,5 +309,117 @@ describe('sun option', () => {
   });
   it('rejects an unknown sun mode with the fix', () => {
     expect(() => makeTestRig({ sun: 'both' })).toThrow(/sun: 'drive'/);
+  });
+});
+
+describe('levels and actors', () => {
+  const countShadowProxies = (scene) => {
+    let n = 0;
+    scene.traverse((o) => { if (o.userData.shadowProxy) n++; });
+    return n;
+  };
+  const box = () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+
+  it('merges a level and unloads it with no stale proxies', () => {
+    const { rig, scene } = makeTestRig();
+    const room = new THREE.Group(); room.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+    scene.add(room);
+    const proxiesBefore = countShadowProxies(scene);
+    rig.addLevel(room);
+    expect(countShadowProxies(scene)).toBe(proxiesBefore + 1);
+    rig.removeLevel(room);
+    expect(countShadowProxies(scene)).toBe(proxiesBefore);
+    expect(room.children[0].castShadow).toBe(true);
+    rig.addLevel(room); rig.removeLevel(room);
+    expect(countShadowProxies(scene)).toBe(proxiesBefore);
+  });
+  it('keeps actors out of static merges, even if their level was added first', () => {
+    const { rig, scene } = makeTestRig();
+    const room = new THREE.Group(), door = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    room.add(door); scene.add(room);
+    rig.addLevel(room); rig.addActor(door);
+    expect(door.castShadow).toBe(true);
+    expect(door.userData.mergedShadow).toBeFalsy();
+  });
+  it('restores a game castShadow of false after removeLevel', () => {
+    const { rig, scene } = makeTestRig({ autoShadows: false });
+    const room = new THREE.Group(), wall = box(), decal = box();
+    wall.castShadow = true; decal.castShadow = false;
+    room.add(wall, decal); scene.add(room);
+    rig.addLevel(room);
+    expect(wall.castShadow).toBe(false);
+    expect(wall.userData.mergedShadow).toBe(true);
+    rig.removeLevel(room);
+    expect(wall.castShadow).toBe(true);
+    expect(decal.castShadow).toBe(false);
+    expect('mergedShadow' in wall.userData).toBe(false);
+    expect('mergedShadow' in decal.userData).toBe(false);
+  });
+  it('puts merged flags back through the ledger and owns every proxy', () => {
+    const { rig, scene } = makeTestRig({ autoShadows: false });
+    const room = new THREE.Group(), wall = box();
+    wall.castShadow = true; room.add(wall); scene.add(room);
+    rig.addLevel(room);
+    scene.traverse((o) => { if (o.userData.shadowProxy) expect(rig.owned.has(o)).toBe(true); });
+    rig.ledger.revert();
+    expect(wall.castShadow).toBe(true);
+    expect(wall.userData.mergedShadow).toBeFalsy();
+    rig.ledger.reapply();
+    expect(wall.castShadow).toBe(false);
+  });
+  it('excludes actors from levels added later and rebuilds a level when an actor leaves', () => {
+    const { rig, scene } = makeTestRig({ autoShadows: false });
+    const room = new THREE.Group(), wall = box(), crate = box();
+    wall.castShadow = crate.castShadow = true;
+    room.add(wall, crate); scene.add(room);
+    rig.addActor(crate); rig.addLevel(room);
+    expect(crate.castShadow).toBe(true);
+    expect(wall.castShadow).toBe(false);
+    expect(rig.levels).toEqual([room]);
+    expect(rig.actors).toEqual([crate]);
+    const before = countShadowProxies(scene);
+    rig.removeActor(crate);
+    expect(rig.actors).toEqual([]);
+    expect(crate.userData.mergedShadow).toBe(true);
+    expect(countShadowProxies(scene)).toBe(before);
+  });
+  it('builds depth proxies per level only when AO or reflections need them', () => {
+    const { rig, scene } = makeTestRig({ preset: 'high' });
+    const room = new THREE.Group(); room.add(box()); scene.add(room);
+    const count = () => rig.occlusionScene.children.length;
+    const start = count();
+    rig.addLevel(room);
+    expect(count()).toBe(rig.quality.ao || rig.quality.reflect ? start + 1 : start);
+    rig.removeLevel(room);
+    expect(count()).toBe(start);
+  });
+  it('gives each actor a contact-shadow footprint from its world bounds', () => {
+    const { rig, scene } = makeTestRig();
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 4), new THREE.MeshStandardMaterial());
+    crate.position.set(3, 0.5, -1); scene.add(crate);
+    rig.addActor(crate); rig.update(1 / 60);
+    expect(rig.contact.mesh.count).toBe(1);
+    rig.removeActor(crate); rig.update(1 / 60);
+    expect(rig.contact.mesh.count).toBe(0);
+  });
+  it('shows level proxies to a game sun adopted after the merge', () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const room = new THREE.Group(); room.add(box()); scene.add(room);
+    rig.addLevel(room);
+    const late = new THREE.DirectionalLight('#fff', 3); late.castShadow = true; scene.add(late);
+    rig.update(1 / 60);
+    expect(rig.sky.sun).toBe(late);
+    expect(late.shadow.camera.layers.isEnabled(SHADOW_ONLY)).toBe(true);
+    warn.mockRestore();
+  });
+  it('keeps registerStatic as an addLevel alias that warns once', () => {
+    const { rig, scene } = makeTestRig();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const a = box(), b = box(); scene.add(a, b);
+    rig.registerStatic([a]); rig.registerStatic([b]);
+    expect(warn.mock.calls.filter(([m]) => /registerStatic is renamed addLevel/.test(m)).length).toBe(1);
+    expect(a.userData.mergedShadow).toBe(true);
+    warn.mockRestore();
   });
 });

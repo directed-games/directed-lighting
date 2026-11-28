@@ -433,7 +433,7 @@ export function solidShadow(material: any): boolean;
 export function mergeStillDepth(root: THREE.Object3D, meshes: THREE.Object3D[]): { merged: number; proxies: THREE.Mesh[] };
 export function mirrorInstances(root: THREE.Object3D, meshes: THREE.InstancedMesh[]): { sync(): void };
 export function mergeInstanceShadows(root: THREE.Object3D, entries: any[], sun?: THREE.Light): { merged: number; proxies: THREE.Mesh[]; triangles: number };
-export function mergeStillShadows(root: THREE.Object3D, meshes: THREE.Object3D[], sun?: THREE.Light): { merged: number; proxies: THREE.Mesh[]; triangles: number };
+export function mergeStillShadows(root: THREE.Object3D, meshes: THREE.Object3D[], sun?: THREE.Light | null, options?: { ledger?: Ledger | null }): { merged: number; proxies: THREE.Mesh[]; triangles: number; casters: THREE.Mesh[] };
 export const CONTACT: { max: number; strength: number; softness: number; lift: number; fadeHeight: number };
 export function createContactShadows(scene: THREE.Scene, config?: Partial<typeof CONTACT>, options?: { worldScale?: number }): any;
 
@@ -605,6 +605,20 @@ export interface DirectedLightingRig {
   readonly sunSource: 'game' | 'kit' | 'none';
   /** The game's directional lights the kit does not drive. */
   otherSuns: THREE.DirectionalLight[];
+  /** Level roots currently merged into shadow and depth proxies. */
+  readonly levels: Array<THREE.Object3D | THREE.Object3D[]>;
+  /** Objects that move: never merged, each with a contact-shadow footprint. */
+  readonly actors: THREE.Object3D[];
+  /** Merges the static meshes under `root` (actors excluded) into one set of shadow and depth proxies; adding it again rebuilds them. */
+  addLevel(root: THREE.Object3D | THREE.Object3D[]): void;
+  /** Removes and disposes the level's proxies and restores its meshes' `castShadow` and `userData.mergedShadow`. */
+  removeLevel(root: THREE.Object3D | THREE.Object3D[]): void;
+  /** Marks an object as moving: rebuilds any level it was merged into without it and gives it a contact shadow. */
+  addActor(object: THREE.Object3D): void;
+  /** Stops treating an object as moving; a level it sits under merges it again. */
+  removeActor(object: THREE.Object3D): void;
+  /** @deprecated Renamed `addLevel`; warns once. */
+  registerStatic(meshes: THREE.Object3D[]): void;
   [key: string]: any;
 }
 export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {

@@ -20,9 +20,14 @@ export function enableShadowLayer(light) {
  * Shows the shadow proxies to `sun` and to every shadow-casting light under `root`. Merging turns
  * `castShadow` off on the original meshes, so a light that cannot see `SHADOW_ONLY` loses them entirely.
  */
-function showProxiesToLights(root, sun) {
-  if (sun) enableShadowLayer(sun);
-  root.traverse((o) => { if (o.isLight && o.castShadow && o.shadow) enableShadowLayer(o); });
+function showProxiesToLights(root, sun, write) {
+  const show = (light) => {
+    if (!write) { enableShadowLayer(light); return; }
+    const layers = light.shadow.camera.layers, mask = layers.mask | 1 | (1 << SHADOW_ONLY);
+    if (layers.mask !== mask) write(layers, 'mask', mask);
+  };
+  if (sun) show(sun);
+  root.traverse((o) => { if (o.isLight && o.castShadow && o.shadow) show(o); });
 }
 
 /** Whether `material` casts a solid opaque shadow (no transparency or alpha test). */
@@ -146,8 +151,11 @@ export function mergeInstanceShadows(root, entries, sun) {
 /**
  * Merges static opaque meshes into shadow-only proxies under `root`, visible to `sun` and to every
  * shadow-casting light already under `root`. Call `enableShadowLayer(light)` on lights added later.
+ * With `ledger`, the writes to the merged meshes and the lights' shadow layers go through it.
+ * `casters` lists the meshes whose shadows the proxies now draw.
  */
-export function mergeStillShadows(root, meshes, sun) {
+export function mergeStillShadows(root, meshes, sun, { ledger = null } = {}) {
+  const write = ledger ? (target, key, value) => ledger.set(target, key, value) : null;
   root.updateMatrixWorld(true);
   const toRoot = new THREE.Matrix4().copy(root.matrixWorld).invert(), m = new THREE.Matrix4();
   const bySide = new Map(), merged = [];
@@ -181,10 +189,13 @@ export function mergeStillShadows(root, meshes, sun) {
     triangles += geometry.index.count / 3;
   }
   if (proxies.length) {
-    showProxiesToLights(root, sun);
-    for (const o of merged) { o.castShadow = false; o.userData.mergedShadow = true; }
+    showProxiesToLights(root, sun, write);
+    for (const o of merged) {
+      if (write) { write(o, 'castShadow', false); write(o.userData, 'mergedShadow', true); }
+      else { o.castShadow = false; o.userData.mergedShadow = true; }
+    }
   }
-  return { merged: merged.length, proxies, triangles };
+  return { merged: merged.length, proxies, triangles, casters: proxies.length ? merged : [] };
 }
 
 export const CONTACT = {

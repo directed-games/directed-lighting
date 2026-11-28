@@ -15,7 +15,8 @@ import { createWarmup } from './warmup.js';
 import { createAutoExposure } from './grading.js';
 import { createAutoScaler } from './autoscaler.js';
 import { createAudit } from './audit.js';
-import { mergeStillShadows, mergeStillDepth, createContactShadows } from './shadows.js';
+import { createContactShadows } from './shadows.js';
+import { createLevels } from './levels.js';
 import { extractEmissiveSources } from './lamps.js';
 import { enableClusteredLighting } from './photometric.js';
 import { serializeLook, applyLookPreset, decodeLookFromParam } from './presets.js';
@@ -55,7 +56,7 @@ const DEFAULT_GLTF_PATTERNS = {
  * - Attaches `userData.trace` stand-in descriptors so WebGPU path tracing works cleanly
  * - Upgrades materials matching naming or `userData` hints (glass, water, foliage)
  * - Extracts emissive meshes for `createLampPoolController`
- * - Lists opaque meshes in `staticMeshes` (never merges them; pass them to `rig.registerStatic` yourself)
+ * - Lists opaque meshes in `staticMeshes` (never merges them; pass static roots to `rig.addLevel` yourself)
  *
  * `lightsNode` only feeds the light sets of upgraded glass/water/foliage materials.
  * With a rig, writes to the game's meshes and materials go through `rig.ledger`.
@@ -368,17 +369,34 @@ export function createDirectedLighting(renderer, scene, camera, {
   // owned by the kit and not yet seen casts and receives, unless every material slot is transparent.
   const shadowSeen = new Set();
   let shadowFrame = 0;
+  const giveShadows = (o) => {
+    shadowSeen.add(o);
+    if (!o.material || o.userData.mergedShadow) return;
+    const slots = Array.isArray(o.material) ? o.material : [o.material];
+    if (slots.every((m) => !m || m.transparent)) return;
+    if (!o.castShadow) ledger.set(o, 'castShadow', true);
+    if (!o.receiveShadow) ledger.set(o, 'receiveShadow', true);
+  };
   const scanShadows = () => {
     scene.traverse((o) => {
       if (!o.isMesh || owned.has(o) || shadowSeen.has(o)) return;
-      shadowSeen.add(o);
-      if (!o.material || o.userData.mergedShadow) return;
-      const slots = Array.isArray(o.material) ? o.material : [o.material];
-      if (slots.every((m) => !m || m.transparent)) return;
-      if (!o.castShadow) ledger.set(o, 'castShadow', true);
-      if (!o.receiveShadow) ledger.set(o, 'receiveShadow', true);
+      giveShadows(o);
     });
   };
+
+  // Levels merge into shadow/depth proxies through the ledger; actors stay unmerged with contact shadows.
+  // With autoShadows a level's meshes get their shadow flags first, as the scan would give them.
+  const levels = createLevels({
+    scene,
+    sun: () => sky.sun,
+    occlusionScene,
+    quality,
+    contact,
+    ledger,
+    owned,
+    prepare: autoShadows ? (o) => { if (!shadowSeen.has(o)) giveShadows(o); } : null,
+  });
+  let warnedRegisterStatic = false;
 
   // sun: 'drive' without a game sun at creation: watch for one on the shadow-scan cadence and switch once.
   const findLateSun = () => {
@@ -393,6 +411,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     if (next.target !== target) own(next.target);
     if (removed) { owned.delete(removed); owned.delete(removed.target); }
     sunSource = 'game';
+    levels.showTo(next);
     for (const l of found) if (l !== next && !otherSuns.includes(l)) otherSuns.push(l);
     const listed = otherSuns.indexOf(next);
     if (listed !== -1) otherSuns.splice(listed, 1);
@@ -435,11 +454,37 @@ export function createDirectedLighting(renderer, scene, camera, {
     /** @internal Marks an object the kit added after construction (and its descendants) as kit-owned. */
     own,
 
-    registerStatic(meshes) {
-      if (!meshes || !meshes.length) return;
-      adopt(() => mergeStillShadows(scene, meshes, sky.sun));
-      if (quality.ao || quality.reflect) mergeStillDepth(occlusionScene, meshes);
+    /** Level roots currently merged into shadow and depth proxies. */
+    levels: levels.levels,
+    /** Objects that move: never merged, each with a contact-shadow footprint. */
+    actors: levels.actors,
+
+    /** Merges `root`'s static meshes (actors excluded) into one set of shadow and depth proxies. */
+    addLevel(root) {
+      levels.addLevel(root);
       if (raytracing) raytracing.rebuild(scene);
+    },
+
+    /** Removes and disposes `root`'s proxies and restores its meshes' shadow flags. */
+    removeLevel(root) {
+      levels.removeLevel(root);
+      if (raytracing) raytracing.rebuild(scene);
+    },
+
+    /** Marks `object` as moving: takes it out of any level merge and gives it a contact shadow. */
+    addActor(object) { levels.addActor(object); },
+
+    /** Stops treating `object` as moving; a level it sits under merges it again. */
+    removeActor(object) { levels.removeActor(object); },
+
+    /** @deprecated Renamed `addLevel`. */
+    registerStatic(meshes) {
+      if (!warnedRegisterStatic) {
+        warnedRegisterStatic = true;
+        console.warn('directed-lighting: registerStatic is renamed addLevel and will be removed. Cause: this code was written for an older version of the kit. Fix: call rig.addLevel(root) with the static level root (or the same mesh list), and rig.addActor(object) for anything that moves.');
+      }
+      if (!meshes || !meshes.length) return;
+      rig.addLevel(meshes);
     },
 
     prepareGLTF(gltfOrRoot, opts = {}) {
@@ -515,6 +560,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       } else if (daylight.setAdaptation && daylight.adaptation !== 1) {
         daylight.setAdaptation(1);
       }
+      levels.update();
       if (contact) contact.commit();
       if (shadowFrame++ % 60 === 0) {
         findLateSun();
@@ -551,6 +597,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (pathtraced) { pathtraced.dispose(); pathtraced = null; }
       if (raytracing) { raytracing.dispose(); raytracing = null; }
       if (lightmapper) { lightmapper.dispose(); lightmapper = null; }
+      levels.dispose();
       debugViews.dispose();
       post.dispose();
       if (mirror && mirror.dispose) mirror.dispose();
