@@ -35,6 +35,10 @@ Commands:
     --max-draw-calls <n>   Fail if draw calls exceed N (default: 400; only for pages without rig.check)
     --max-samplers <n>     Fail if any material exceeds N WebGPU samplers (default: 16; same)
     --wait-ms <n>          Extra settle time in ms after the rig and 60 frames are ready (default: 0)
+    --frames-timeout-ms <n>  Give up if 60 frames do not render in N ms (default: 30000)
+  Exit codes: 0 pass; 1 a check or budget failed, or the page threw an error; 2 could not run (no
+  browser driver, browser launch failed, URL unreachable, no rig found, frames timed out, or reading
+  the rig threw).
 `);
   process.exit(0);
 }
@@ -75,6 +79,7 @@ if (cmd === 'check') {
   const maxDrawCalls = Number(flag('--max-draw-calls', 400));
   const maxSamplers = Number(flag('--max-samplers', 16));
   const waitMs = Number(flag('--wait-ms', 0));
+  const framesTimeoutMs = Number(flag('--frames-timeout-ms', 30_000));
 
   // `playwright` first (bundles its own Chromium); else `playwright-core` driving installed Google Chrome.
   let chromium;
@@ -123,27 +128,48 @@ if (cmd === 'check') {
       await browser.close();
       process.exit(2);
     }
-    await page.evaluate(() => new Promise((done) => {
+    // 60 frames, raced against a timeout: a throttled or stalled page never fires requestAnimationFrame.
+    let timer;
+    const framesTimedOut = Symbol('timeout');
+    const frames = page.evaluate(() => new Promise((done) => {
       let n = 0;
       const tick = () => (++n >= 60 ? done() : requestAnimationFrame(tick));
       requestAnimationFrame(tick);
-    }));
+    })).catch((err) => err);
+    const timeout = new Promise((done) => { timer = setTimeout(() => done(framesTimedOut), framesTimeoutMs); });
+    const framesResult = await Promise.race([frames, timeout]);
+    clearTimeout(timer);
+    if (framesResult === framesTimedOut || framesResult instanceof Error) {
+      const why = framesResult === framesTimedOut ? `60 frames did not render within ${framesTimeoutMs / 1000} s` : String(framesResult.message).split('\n')[0];
+      console.error(`directed-lighting check: the page at ${url} did not render frames (${why}). Cause: the tab is throttled or hidden (a backgrounded --headed window), the render loop is stalled, or the page navigated away. Fix: run without --headed, make sure the page calls rig.render() every frame, and check the page opens normally in Chrome.`);
+      await browser.close();
+      process.exit(2);
+    }
     if (waitMs > 0) await page.waitForTimeout(waitMs);
 
-    const report = await page.evaluate(() => {
-      const dl = window.__directedLighting;
-      return {
-        sceneId: dl.sceneId || null,
-        audit: typeof dl.audit === 'function' ? dl.audit() : null,
-        samplers: typeof dl.inspectMaterials === 'function' ? dl.inspectMaterials() : null,
-        check: typeof dl.check === 'function' ? dl.check() : null,
-      };
-    });
+    let report;
+    try {
+      report = await page.evaluate(() => {
+        const dl = window.__directedLighting;
+        return {
+          sceneId: dl.sceneId || null,
+          audit: typeof dl.audit === 'function' ? dl.audit() : null,
+          samplers: typeof dl.inspectMaterials === 'function' ? dl.inspectMaterials() : null,
+          check: typeof dl.check === 'function' ? dl.check() : null,
+        };
+      });
+    } catch (err) {
+      console.error(`directed-lighting check: reading the rig failed (${String(err.message).split('\n')[0]}). Cause: rig.check(), audit() or inspectMaterials() threw in the page, or the page navigated or reloaded during the check. Fix: call rig.check() in the browser console on that page to see the error, and make sure the page is not reloading.`);
+      await browser.close();
+      process.exit(2);
+    }
+    if (!report.check) console.error('directed-lighting check: window.__directedLighting has no check() function, so rig.check() was skipped; only draw-call and sampler budgets were checked. Fix: create the rig with { debug: true } (or open the page with ?dl-debug=1) to run every check.');
 
     await page.screenshot({ path: resolve(outDir, 'still.png') });
     writeFileSync(resolve(outDir, 'audit.json'), JSON.stringify({ url, errors, report }, null, 2));
 
     const failures = [];
+    let draws, overSamplers;
     if (errors.length) failures.push(`Page errors: ${errors.join('; ')}`);
     const checkReport = report.check;
     if (checkReport) {
@@ -154,13 +180,13 @@ if (cmd === 'check') {
       }
       if (checkReport.ok === false) failures.push('rig.check() reported failures (see above)');
     } else {
-      const draws = report.audit?.frame?.drawCalls ?? 0;
+      draws = report.audit?.lastFrame?.drawCalls ?? report.audit?.frame?.drawCalls ?? 0;
       if (draws > maxDrawCalls) failures.push(`Draw calls ${draws} > budget ${maxDrawCalls}`);
-      const overSamplers = report.samplers?.overBudget ?? 0;
+      overSamplers = report.samplers?.overBudget ?? 0;
       if (overSamplers > 0) failures.push(`${overSamplers} material(s) exceed ${maxSamplers}-sampler WebGPU budget`);
     }
 
-    console.log(JSON.stringify({ ok: failures.length === 0, url, outDir, failures }, null, 2));
+    console.log(JSON.stringify({ ok: failures.length === 0, url, outDir, ...(checkReport ? {} : { draws, overSamplers }), failures }, null, 2));
     await browser.close();
     process.exit(failures.length ? 1 : 0);
   } finally {
