@@ -9,6 +9,7 @@
  *   reapply(): void,
  *   has(target: object, key: string): boolean,
  *   original(target: object, key: string): any,
+ *   forget(target: object): void,
  * }}
  */
 export function createLedger() {
@@ -55,5 +56,10 @@ export function createLedger() {
     return rec ? rec.original : undefined;
   }
 
-  return { set, add, revert, reapply, has, original };
+  // Drops every record for `target` without restoring anything, so an unloaded object is not kept alive.
+  function forget(target) {
+    records.delete(target);
+  }
+
+  return { set, add, revert, reapply, has, original, forget };
 }

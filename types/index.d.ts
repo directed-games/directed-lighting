@@ -592,6 +592,8 @@ export interface Ledger {
   reapply(): void;
   has(target: object, key: string): boolean;
   original(target: object, key: string): any;
+  /** Drops every record for `target` without restoring it; revert and reapply no longer touch it. */
+  forget(target: object): void;
 }
 export function createLedger(): Ledger;
 export interface DirectedLightingRig {

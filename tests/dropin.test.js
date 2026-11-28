@@ -19,6 +19,14 @@ describe('ledger', () => {
     l.revert(); l.reapply();
     expect(calls).toEqual(['apply', 'revert', 'apply']);
   });
+  it('forgets a target without restoring it', () => {
+    const l = createLedger(), o = { a: 1, b: 1 };
+    l.set(o, 'a', 2); l.set(o, 'b', 2); l.forget(o);
+    expect(o).toEqual({ a: 2, b: 2 });
+    expect(l.has(o, 'a')).toBe(false);
+    l.revert(); l.reapply();
+    expect(o).toEqual({ a: 2, b: 2 });
+  });
 });
 
 describe('test rig', () => {
@@ -383,15 +391,62 @@ describe('levels and actors', () => {
     expect(crate.userData.mergedShadow).toBe(true);
     expect(countShadowProxies(scene)).toBe(before);
   });
-  it('builds depth proxies per level only when AO or reflections need them', () => {
+  it('builds owned depth proxies per level when AO is on and removes them with the level', () => {
     const { rig, scene } = makeTestRig({ preset: 'high' });
+    expect(rig.quality.ao).toBeTruthy();
     const room = new THREE.Group(); room.add(box()); scene.add(room);
     const count = () => rig.occlusionScene.children.length;
     const start = count();
     rig.addLevel(room);
-    expect(count()).toBe(rig.quality.ao || rig.quality.reflect ? start + 1 : start);
+    expect(count()).toBe(start + 1);
+    rig.occlusionScene.traverse((o) => { if (o.name === 'occlusion-proxy') expect(rig.owned.has(o)).toBe(true); });
     rig.removeLevel(room);
     expect(count()).toBe(start);
+  });
+  it('builds no depth proxies when neither AO nor reflections need them', () => {
+    const { rig, scene } = makeTestRig({ preset: 'low' });
+    expect(rig.quality.ao || rig.quality.reflect).toBeFalsy();
+    const room = new THREE.Group(); room.add(box()); scene.add(room);
+    const start = rig.occlusionScene.children.length;
+    rig.addLevel(room);
+    expect(rig.occlusionScene.children.length).toBe(start);
+  });
+  it('takes an actor out of the depth merge even when it casts no shadow', () => {
+    const { rig, scene } = makeTestRig({ preset: 'high', autoShadows: false });
+    const room = new THREE.Group(), wall = box(), cart = box();
+    wall.castShadow = true; cart.castShadow = false;
+    room.add(wall, cart); scene.add(room);
+    const depthVerts = () => {
+      let n = 0;
+      rig.occlusionScene.traverse((o) => { if (o.name === 'occlusion-proxy') n += o.geometry.attributes.position.count; });
+      return n;
+    };
+    rig.addLevel(room);
+    const merged = depthVerts();
+    rig.addActor(cart);
+    expect(depthVerts()).toBe(merged - cart.geometry.attributes.position.count);
+  });
+  it('forgets unloaded meshes in the ledger', () => {
+    const { rig, scene } = makeTestRig();
+    const room = new THREE.Group(), wall = box(); room.add(wall); scene.add(room);
+    rig.addLevel(room); rig.removeLevel(room);
+    expect(rig.ledger.has(wall, 'castShadow')).toBe(false);
+    expect(rig.ledger.has(wall.userData, 'mergedShadow')).toBe(false);
+    wall.castShadow = false;
+    rig.ledger.revert(); rig.ledger.reapply();
+    expect(wall.castShadow).toBe(false);
+  });
+  it('unloads a level while reverted and leaves the game value after reapply', () => {
+    const { rig, scene } = makeTestRig();
+    const room = new THREE.Group(), wall = box(); room.add(wall); scene.add(room);
+    const proxies = countShadowProxies(scene);
+    rig.addLevel(room);
+    rig.ledger.revert();
+    rig.removeLevel(room);
+    rig.ledger.reapply();
+    expect(countShadowProxies(scene)).toBe(proxies);
+    expect(wall.castShadow).toBe(false);
+    expect('mergedShadow' in wall.userData).toBe(false);
   });
   it('gives each actor a contact-shadow footprint from its world bounds', () => {
     const { rig, scene } = makeTestRig();

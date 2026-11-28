@@ -67,15 +67,18 @@ export function createLevels({
     const light = typeof sun === 'function' ? sun() : sun;
     const result = mergeStillShadows(scene, meshes, light, { ledger });
     const depth = occlusionScene && (quality.ao || quality.reflect) ? mergeStillDepth(occlusionScene, meshes).proxies : [];
-    if (owned) for (const p of result.proxies) p.traverse((o) => owned.add(o));
+    if (owned) for (const p of [...result.proxies, ...depth]) p.traverse((o) => owned.add(o));
     built.set(root, {
       shadow: result.proxies,
       depth,
+      meshes,
       casters: result.casters.map((mesh) => ({ mesh, ...before.get(mesh) })),
     });
   }
 
-  function teardown(root) {
+  // `unload`: the level is gone for good, so its meshes leave the ledger (else it keeps them alive and
+  // every reapply writes into them). A rebuild keeps the records, since the same meshes merge again.
+  function teardown(root, { unload = false } = {}) {
     const level = built.get(root);
     if (!level) return;
     for (const p of [...level.shadow, ...level.depth]) {
@@ -85,11 +88,30 @@ export function createLevels({
       if (owned) owned.delete(p);
     }
     for (const { mesh, castShadow, had, mergedShadow } of level.casters) {
-      write(mesh, 'castShadow', castShadow);
-      write(mesh.userData, 'mergedShadow', mergedShadow);
+      if (!unload || !ledger) {
+        write(mesh, 'castShadow', castShadow);
+        write(mesh.userData, 'mergedShadow', mergedShadow);
+        if (!had) delete mesh.userData.mergedShadow;
+        continue;
+      }
+      // While the ledger is reverted the mesh already shows the game's values: leave them. Otherwise
+      // put back the values from just before the merge. Either way, forget it afterwards.
+      if (mesh.userData.mergedShadow === true) {
+        mesh.castShadow = castShadow;
+        mesh.userData.mergedShadow = mergedShadow;
+      }
       if (!had) delete mesh.userData.mergedShadow;
     }
     built.delete(root);
+    if (unload && ledger) {
+      // A mesh another level still holds (overlapping roots) keeps its records.
+      const kept = new Set();
+      for (const other of built.values()) for (const m of other.meshes) kept.add(m);
+      for (const mesh of level.meshes) {
+        if (kept.has(mesh)) continue;
+        ledger.forget(mesh); ledger.forget(mesh.userData);
+      }
+    }
   }
 
   function rebuild(root) { teardown(root); build(root); }
@@ -110,7 +132,7 @@ export function createLevels({
     removeLevel(root) {
       const i = levels.indexOf(root);
       if (i === -1) return;
-      teardown(root);
+      teardown(root, { unload: true });
       levels.splice(i, 1);
     },
 
@@ -121,7 +143,7 @@ export function createLevels({
       if (actors.includes(object)) return;
       actors.push(object);
       for (const root of levels) {
-        if (built.get(root).casters.some(({ mesh }) => isUnder(mesh, object))) rebuild(root);
+        if (built.get(root).meshes.some((mesh) => isUnder(mesh, object))) rebuild(root);
       }
     },
 
@@ -154,7 +176,7 @@ export function createLevels({
     },
 
     dispose() {
-      for (const root of levels) teardown(root);
+      for (const root of levels) teardown(root, { unload: true });
       levels.length = 0;
       actors.length = 0;
     },
