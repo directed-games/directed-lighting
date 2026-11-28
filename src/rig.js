@@ -27,8 +27,16 @@ import { createFoliageMaterial } from './shaders/foliage.js';
 
 const SUN_MODES = ['drive', 'add', 'none'];
 
-/** The brightest shadow-casting light, else the brightest overall, else null. */
-function pickSun(lights) {
+/** True when `light` gives light: positive intensity and it and every ancestor visible. */
+function isLit(light) {
+  if (!(light.intensity > 0)) return false;
+  for (let o = light; o; o = o.parent) if (!o.visible) return false;
+  return true;
+}
+
+/** Of the lit lights, the brightest shadow-casting one, else the brightest overall, else null. */
+function pickSun(all) {
+  const lights = all.filter(isLit);
   const casters = lights.filter((l) => l.castShadow);
   const pool = casters.length ? casters : lights;
   return pool.reduce((best, l) => (!best || l.intensity > best.intensity ? l : best), null);
@@ -245,8 +253,9 @@ export function createDirectedLighting(renderer, scene, camera, {
   if (driven) gameObjects.add(driven.target);
   let sunSource = driven ? 'game' : (sunMode === 'none' ? 'none' : 'kit');
   const otherSuns = gameSuns.filter((l) => l !== driven);
-  if (sunMode === 'drive') {
+  if (sunMode === 'drive' && !gameEnvironment) {
     // The kit's sky environment already fills the shadows; the game's flat fill would double it.
+    // A game that keeps its own scene.environment gets no kit fill, so its lights stay as they are.
     scene.traverse((o) => {
       if (o.isAmbientLight || o.isHemisphereLight) ledger.set(o, 'intensity', o.intensity * fillScale);
     });

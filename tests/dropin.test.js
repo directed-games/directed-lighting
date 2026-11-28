@@ -246,6 +246,35 @@ describe('sun option', () => {
     expect([shadow.bias, shadow.normalBias, shadow.radius, shadow.shadowNode]).toEqual([before.bias, before.normalBias, before.radius, before.shadowNode]);
     expect(fill.intensity).toBe(1);
   });
+  it('leaves the game fill alone when the game keeps its own environment', () => {
+    const scene = new THREE.Scene(), hemi = new THREE.HemisphereLight('#fff', '#000', 1);
+    scene.environment = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    scene.add(new THREE.DirectionalLight('#fff', 1), hemi);
+    const { rig } = makeTestRig({ scene, sun: 'drive' });
+    expect(rig.respected.environment).toBe(true);
+    expect(hemi.intensity).toBe(1);
+  });
+  it('places a driven sun inside a transformed group along sunDir in world space', () => {
+    const scene = new THREE.Scene(), group = new THREE.Group(), gameSun = new THREE.DirectionalLight('#fff', 2);
+    group.position.set(100, 0, 0); group.rotation.set(0.4, 1.1, -0.3);
+    group.add(gameSun); scene.add(group);
+    const { rig } = makeTestRig({ scene, sun: 'drive' });
+    expect(rig.sky.sun).toBe(gameSun);
+    rig.update(1 / 60, { target: new THREE.Vector3(12, 0, -7) });
+    scene.updateMatrixWorld(true);
+    const dir = gameSun.getWorldPosition(new THREE.Vector3()).sub(gameSun.target.getWorldPosition(new THREE.Vector3())).normalize();
+    const want = rig.sky.sunDir.clone().normalize();
+    expect(dir.distanceTo(want)).toBeLessThan(1e-3);
+  });
+  it('does not adopt a late intensity-0 or hidden directional light', () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    const dark = new THREE.DirectionalLight('#fff', 0), hidden = new THREE.Group(), off = new THREE.DirectionalLight('#fff', 4);
+    hidden.visible = false; hidden.add(off); scene.add(dark, hidden);
+    for (let i = 0; i < 61; i++) rig.update(1 / 60);
+    expect(rig.sky.sun).not.toBe(dark);
+    expect(rig.sky.sun).not.toBe(off);
+    expect(rig.sunSource).toBe('kit');
+  });
   it('rejects an unknown sun mode with the fix', () => {
     expect(() => makeTestRig({ sun: 'both' })).toThrow(/sun: 'drive'/);
   });

@@ -307,13 +307,24 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   }
 
   const followed = new THREE.Vector3();
+  const aim = new THREE.Vector3(), from = new THREE.Vector3();
+  // Sets `object`'s local position so it sits at `world`, whatever its parent's transform.
+  const place = (object, world) => {
+    object.position.copy(world);
+    if (object.parent) {
+      object.parent.updateMatrixWorld();
+      object.parent.worldToLocal(object.position);
+    }
+  };
   function follow(target) {
     followed.copy(target);
     const snap = (reach * 2) / shadowMap * 4;
-    const x = Math.round(target.x / snap) * snap, z = Math.round(target.z / snap) * snap;
-    sun.target.position.set(x, 0, z);
-    sun.position.copy(sun.target.position).addScaledVector(sunDir, 200 * WS);
+    aim.set(Math.round(target.x / snap) * snap, 0, Math.round(target.z / snap) * snap);
+    from.copy(aim).addScaledVector(sunDir, 200 * WS);
+    place(sun.target, aim);
+    place(sun, from);
     sun.target.updateMatrixWorld();
+    sun.updateMatrixWorld();
     dome.position.copy(target);
     if (starfield) starfield.follow(target);
   }
