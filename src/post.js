@@ -293,7 +293,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
 } = {}) {
   const P = mergePostConfig(configOverrides);
   const scale = upscale.scale ?? 1;
-  applyMipBias(renderer, scale, { context: ctx });
+  applyMipBias(renderer, scale, { context: ctx, ledger });
   applyTone(renderer, tone, configOverrides, ledger);
 
   const pipeline = new THREE.RenderPipeline(renderer);

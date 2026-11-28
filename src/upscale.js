@@ -31,8 +31,9 @@ export const mip = defaultContext.mip;
 /**
  * Installs a negative mip bias of `log2(scale)` on every mesh texture read through `renderer.contextNode`
  * and updates `ctx.mip.scale` / `ctx.mip.bias` for custom TSL texture reads.
+ * With `ledger`, the `contextNode` write goes through it, so a rig's before/after toggle reverts it.
  */
-export function applyMipBias(renderer, scale, { context: ctx = defaultContext } = {}) {
+export function applyMipBias(renderer, scale, { context: ctx = defaultContext, ledger = null } = {}) {
   const m = ctx.mip;
   m.scale.value = scale < 1 ? scale : 1;
   m.bias.value = scale < 1 ? Math.log2(scale) : 0;
@@ -41,8 +42,10 @@ export function applyMipBias(renderer, scale, { context: ctx = defaultContext } 
     const at = uv(textureNode.value && textureNode.value.channel ? textureNode.value.channel : 0);
     return [dFdx(at).mul(m.scale), dFdy(at).mul(m.scale)];
   };
-  renderer.contextNode = context({
+  const next = context({
     ...(renderer.contextNode && renderer.contextNode.value ? renderer.contextNode.value : {}),
     getTextureGradient,
   });
+  if (ledger) ledger.set(renderer, 'contextNode', next);
+  else renderer.contextNode = next;
 }

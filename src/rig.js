@@ -371,7 +371,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     get scenePass() { return post.scenePass; },
     get upscale() { return post.upscale; },
   } : null;
-  const autoScaler = createAutoScaler({ post: scaledPost, renderer: kitPost ? renderer : null, targetFps, enabled: enableAutoScaler, context: ctx });
+  const autoScaler = createAutoScaler({ post: scaledPost, renderer: kitPost ? renderer : null, targetFps, enabled: enableAutoScaler, context: ctx, ledger });
   const contact = enableContactShadows ? createContactShadows(scene, undefined, { worldScale }) : null;
   if (contact) {
     contact.mesh.userData.trace = false;
@@ -451,6 +451,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   };
   const showOwned = () => {
     for (const [o, was] of hidden) {
+      // Left rig.owned while disabled (e.g. removeLevel disposed its proxies): nothing to show again.
+      if (!owned.has(o)) continue;
       o.visible = was.visible;
       if (o.isLight) o.intensity = was.intensity;
     }
@@ -602,10 +604,9 @@ export function createDirectedLighting(renderer, scene, camera, {
         gradeAmount: nodeGrade.gradeAmount,
         customLut: nodeGrade.customLut,
       }).node;
-      // While disabled, the game's own output: its tone mapping (exposure follows the reverted renderer
-      // value) and the renderer's output colour space, as a pipeline with outputColorTransform would do.
-      const gameToneMapping = ledger.has(renderer, 'toneMapping') ? ledger.original(renderer, 'toneMapping') : renderer.toneMapping;
-      const before = renderOutput(colorNode, gameToneMapping ?? THREE.NoToneMapping, null);
+      // While disabled, the game's own output, as a pipeline with outputColorTransform would draw it: the
+      // live renderer tone mapping, exposure and output colour space, which the revert gave back to the game.
+      const before = renderOutput(colorNode, null, null);
       return mix(before, graded, enabledFactor);
     },
 
@@ -615,9 +616,10 @@ export function createDirectedLighting(renderer, scene, camera, {
     /**
      * Before/after toggle on the same camera. false reverts every ledger write (the game's environment,
      * fog, lights, shadow flags, tone mapping and exposure), hides every kit-owned object, zeroes kit
-     * lights, stops update() running kit systems, and makes render() call renderer.render(scene, camera)
-     * (post: 'kit'). true reapplies all of it. post: 'node': your pipeline still renders rig.outputNode()
-     * graphs, which pass the colour through with the game's tone mapping while disabled.
+     * lights, stops update() running kit systems (so time of day pauses), and makes render() call
+     * renderer.render(scene, camera) (post: 'kit'). true reapplies all of it. post: 'node': your pipeline
+     * still renders rig.outputNode() graphs, which pass the colour through with the game's tone mapping
+     * while disabled.
      */
     setEnabled(on) {
       on = !!on;

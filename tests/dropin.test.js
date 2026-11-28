@@ -680,6 +680,48 @@ describe('before/after toggle', () => {
     rig.render();
     expect(kitRender).toHaveBeenCalledTimes(1);
   });
+  it('reverts the kit mip bias on renderer.contextNode while disabled', () => {
+    const { rig, renderer } = makeTestRig({ preset: 'high' });
+    expect(rig.upscale.scale).toBeLessThan(1);
+    const kitNode = renderer.contextNode;
+    expect(kitNode).not.toBeNull();
+    expect(rig.ledger.original(renderer, 'contextNode')).toBeNull();
+    rig.setEnabled(false);
+    expect(renderer.contextNode).toBeNull();
+    rig.setEnabled(true);
+    expect(renderer.contextNode).toBe(kitNode);
+  });
+  it('reverts a mip bias the autoscaler applied while disabled', () => {
+    const { rig, renderer } = makeTestRig({ preset: 'ultra' });
+    expect(renderer.contextNode).toBeNull();
+    rig.autoScaler.setScale(0.5);
+    const kitNode = renderer.contextNode;
+    expect(kitNode).not.toBeNull();
+    rig.setEnabled(false);
+    expect(renderer.contextNode).toBeNull();
+    rig.setEnabled(true);
+    expect(renderer.contextNode).toBe(kitNode);
+  });
+  it('leaves applyMipBias writing renderer.contextNode directly without a ledger', async () => {
+    const { applyMipBias } = await import('../src/upscale.js');
+    const renderer = { contextNode: null };
+    applyMipBias(renderer, 0.5);
+    expect(renderer.contextNode && renderer.contextNode.isNode).toBe(true);
+  });
+  it('forgets hidden objects that left rig.owned while disabled', () => {
+    const { rig } = makeTestRig();
+    const level = new THREE.Group();
+    level.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+    rig.scene.add(level);
+    rig.addLevel(level);
+    const proxies = [...rig.owned].filter((o) => o.isMesh && o.userData && o !== rig.sky.dome && o !== (rig.contact && rig.contact.mesh));
+    rig.setEnabled(false);
+    rig.removeLevel(level);
+    const gone = proxies.filter((o) => !rig.owned.has(o));
+    expect(gone.length).toBeGreaterThan(0);
+    rig.setEnabled(true);
+    for (const o of gone) expect(o.visible).toBe(false);
+  });
   it('passes colour through outputNode graphs while disabled with post: node', () => {
     const { rig } = makeTestRig({ post: 'node' });
     const node = rig.outputNode(vec4(0.5));

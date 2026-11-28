@@ -106,7 +106,8 @@ export function currentOption(setting: (typeof SETTINGS)[number], quality: Parti
 export const UPSCALE: { sharpness: number };
 export const mip: LightingContext['mip'];
 export function upscaleSettings(quality?: Partial<QualityPreset>, query?: URLSearchParams | null): { scale: number; sharpness: number; fsr: boolean; mipBias: number };
-export function applyMipBias(renderer: THREE.WebGPURenderer, scale: number, options?: { context?: LightingContext }): void;
+/** With `ledger`, the `renderer.contextNode` write goes through it (reverted by a rig's setEnabled(false)). */
+export function applyMipBias(renderer: THREE.WebGPURenderer, scale: number, options?: { context?: LightingContext; ledger?: Ledger | null }): void;
 
 export const WIND: { toward: [number, number]; gustEvery: number; gustSpeed: number; calm: number; ripple: number };
 export const windUniforms: LightingContext['wind'];
@@ -555,6 +556,8 @@ export function createAutoScaler(options?: {
   enabled?: boolean;
   onScaleChange?: (scale: number) => void;
   context?: LightingContext;
+  /** Routes the mip-bias write to `renderer.contextNode` through this ledger. */
+  ledger?: Ledger | null;
 }): {
   readonly enabled: boolean;
   readonly scale: number;
@@ -690,7 +693,8 @@ export interface DirectedLightingRig {
   /**
    * Before/after toggle on the same camera; calling it with the current state does nothing.
    * false: reverts every ledger write, hides every kit-owned object, zeroes kit lights, update() runs no kit
-   * system and render() calls renderer.render(scene, camera). true: reapplies all of it and the kit's exposure.
+   * system (time of day pauses) and render() calls renderer.render(scene, camera). true: reapplies all of it and
+   * the kit's exposure.
    * post: 'node': your pipeline keeps rendering rig.outputNode() graphs, which pass the scene colour through
    * with the game's tone mapping while disabled (swap your outputNode yourself to drop the kit graph entirely).
    */

@@ -37,6 +37,7 @@ export function createAutoScaler({
   enabled = false,
   onScaleChange = null,
   context: ctx = defaultContext,
+  ledger = null,
 } = {}) {
   let isEnabled = !!enabled;
   let fpsTarget = Math.max(15, targetFps);
@@ -60,7 +61,7 @@ export function createAutoScaler({
       post.upscale.scale = currentScale;
     }
     if (renderer) {
-      applyMipBias(renderer, currentScale, { context: ctx });
+      applyMipBias(renderer, currentScale, { context: ctx, ledger });
     }
     if (onScaleChange) onScaleChange(currentScale);
     return true;
