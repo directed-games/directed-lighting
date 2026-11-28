@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
 import { float } from 'three/tsl';
 import { createLedger } from '../src/ledger.js';
@@ -151,5 +151,102 @@ describe('coexist core', () => {
     const crate = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
     scene.add(crate); rig.prepareGLTF(crate); rig.update(1 / 60);
     expect(crate.userData.mergedShadow).toBeFalsy();
+  });
+});
+
+describe('sun option', () => {
+  it('drives the game\'s sun instead of adding a second one', () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight('#fff', 2);
+    gameSun.castShadow = true; const fill = new THREE.HemisphereLight('#fff', '#000', 1);
+    scene.add(gameSun, fill);
+    const { rig } = makeTestRig({ scene, sun: 'drive' });
+    expect(rig.sky.sun).toBe(gameSun);
+    expect(rig.sunSource).toBe('game');
+    expect(scene.children.filter((o) => o.isDirectionalLight)).toHaveLength(1);
+    expect(fill.intensity).toBeCloseTo(0.35);
+  });
+  it('adds its own sun and leaves the game\'s lights alone with sun: add', () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight('#fff', 2);
+    scene.add(gameSun);
+    const { rig } = makeTestRig({ scene, sun: 'add' });
+    expect(rig.sky.sun).not.toBe(gameSun);
+    expect(gameSun.intensity).toBe(2);
+    expect(rig.otherSuns).toEqual([gameSun]);
+  });
+  it('adds no sun with sun: none', () => {
+    const { rig, scene } = makeTestRig({ sun: 'none' });
+    expect(scene.children.some((o) => o.isDirectionalLight)).toBe(false);
+    expect(rig.sunSource).toBe('none');
+    expect(rig.sky.sun.castShadow).toBe(false);
+  });
+  it('adopts a game sun that appears after creation', () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    const late = new THREE.DirectionalLight('#fff', 3); scene.add(late);
+    for (let i = 0; i < 61; i++) rig.update(1 / 60);
+    expect(rig.sky.sun).toBe(late);
+  });
+  it('removes its own sun when it adopts a late game sun, and warns once naming it', () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    const kitSun = rig.sky.sun;
+    expect(rig.sunSource).toBe('kit');
+    const late = new THREE.DirectionalLight('#fff', 3); late.name = 'GameSun'; scene.add(late);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 122; i++) rig.update(1 / 60);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('GameSun');
+    warn.mockRestore();
+    expect(kitSun.parent).toBe(null);
+    expect(rig.owned.has(kitSun)).toBe(false);
+    let suns = 0; scene.traverse((o) => { if (o.isDirectionalLight) suns++; });
+    expect(suns).toBe(1);
+    expect(rig.sunSource).toBe('game');
+    expect(late.castShadow).toBe(true);
+    rig.daylight.setHour(12, { refreshEnv: false });
+    expect(late.intensity).not.toBe(3);
+  });
+  it('picks the brightest shadow-casting game sun and lists the rest', () => {
+    const scene = new THREE.Scene();
+    const bright = new THREE.DirectionalLight('#fff', 9), caster = new THREE.DirectionalLight('#fff', 2);
+    caster.castShadow = true; scene.add(bright, caster);
+    const { rig } = makeTestRig({ scene });
+    expect(rig.sky.sun).toBe(caster);
+    expect(rig.otherSuns).toEqual([bright]);
+  });
+  it('uses fillScale on ambient and hemisphere fills', () => {
+    const scene = new THREE.Scene(), amb = new THREE.AmbientLight('#fff', 2);
+    scene.add(new THREE.DirectionalLight('#fff', 1), amb);
+    makeTestRig({ scene, fillScale: 0.5 });
+    expect(amb.intensity).toBeCloseTo(1);
+  });
+  it('puts the driven game sun back exactly on ledger.revert()', () => {
+    const scene = new THREE.Scene(), gameSun = new THREE.DirectionalLight('#336699', 2);
+    gameSun.position.set(3, 4, 5); gameSun.target.position.set(1, 0, 1);
+    const fill = new THREE.AmbientLight('#fff', 1);
+    scene.add(gameSun, fill);
+    const shadow = gameSun.shadow, cam = shadow.camera;
+    const before = {
+      colour: gameSun.color.getHex(), intensity: gameSun.intensity, castShadow: gameSun.castShadow,
+      position: gameSun.position.clone(), targetPosition: gameSun.target.position.clone(),
+      mapSize: shadow.mapSize.clone(), bounds: [cam.left, cam.right, cam.top, cam.bottom, cam.near, cam.far],
+      bias: shadow.bias, normalBias: shadow.normalBias, radius: shadow.radius, shadowNode: shadow.shadowNode,
+    };
+    const { rig } = makeTestRig({ scene, preset: 'ultra' });
+    for (let i = 0; i < 3; i++) rig.update(1 / 60, { target: new THREE.Vector3(40, 0, 40) });
+    expect(gameSun.castShadow).toBe(true);
+    expect(gameSun.target.parent).toBe(scene);
+    rig.ledger.revert();
+    expect(gameSun.color.getHex()).toBe(before.colour);
+    expect(gameSun.intensity).toBe(before.intensity);
+    expect(gameSun.castShadow).toBe(before.castShadow);
+    expect(gameSun.position.equals(before.position)).toBe(true);
+    expect(gameSun.target.position.equals(before.targetPosition)).toBe(true);
+    expect(gameSun.target.parent).toBe(null);
+    expect(shadow.mapSize.equals(before.mapSize)).toBe(true);
+    expect([cam.left, cam.right, cam.top, cam.bottom, cam.near, cam.far]).toEqual(before.bounds);
+    expect([shadow.bias, shadow.normalBias, shadow.radius, shadow.shadowNode]).toEqual([before.bias, before.normalBias, before.radius, before.shadowNode]);
+    expect(fill.intensity).toBe(1);
+  });
+  it('rejects an unknown sun mode with the fix', () => {
+    expect(() => makeTestRig({ sun: 'both' })).toThrow(/sun: 'drive'/);
   });
 });

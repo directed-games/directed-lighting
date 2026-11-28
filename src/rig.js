@@ -25,6 +25,15 @@ import { createRayTracedLighting } from './raytracing.js';
 import { createWaterMaterial, createGlassMaterial } from './shaders/water.js';
 import { createFoliageMaterial } from './shaders/foliage.js';
 
+const SUN_MODES = ['drive', 'add', 'none'];
+
+/** The brightest shadow-casting light, else the brightest overall, else null. */
+function pickSun(lights) {
+  const casters = lights.filter((l) => l.castShadow);
+  const pool = casters.length ? casters : lights;
+  return pool.reduce((best, l) => (!best || l.intensity > best.intensity ? l : best), null);
+}
+
 const DEFAULT_GLTF_PATTERNS = {
   glass: /glass|window|crystal|lens|bottle/i,
   water: /water|pond|pool|river|lagoon|puddle/i,
@@ -204,6 +213,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   environment = 'sky',
   worldScale = 1,
   autoShadows = true,
+  sun: sunMode = 'drive',
+  fillScale = 0.35,
 } = {}) {
   const ctx = userCtx || createLightingContext();
   const ledger = createLedger();
@@ -224,7 +235,28 @@ export function createDirectedLighting(renderer, scene, camera, {
     enableClusteredLighting(renderer, cfg);
   }
 
-  const sky = createSky(scene, renderer, skyConfig, quality, { worldScale });
+  if (!SUN_MODES.includes(sunMode)) {
+    throw new Error(`createDirectedLighting: sun must be 'drive', 'add' or 'none', got ${String(sunMode)}. Pass sun: 'drive' to light the game's own DirectionalLight, 'add' to add the kit's sun beside it, or 'none' for no sun.`);
+  }
+  const gameSuns = [];
+  scene.traverse((o) => { if (o.isDirectionalLight) gameSuns.push(o); });
+  const driven = sunMode === 'drive' ? pickSun(gameSuns) : null;
+  // Its target may join the scene during createSky; it is still the game's.
+  if (driven) gameObjects.add(driven.target);
+  let sunSource = driven ? 'game' : (sunMode === 'none' ? 'none' : 'kit');
+  const otherSuns = gameSuns.filter((l) => l !== driven);
+  if (sunMode === 'drive') {
+    // The kit's sky environment already fills the shadows; the game's flat fill would double it.
+    scene.traverse((o) => {
+      if (o.isAmbientLight || o.isHemisphereLight) ledger.set(o, 'intensity', o.intensity * fillScale);
+    });
+  }
+
+  const sky = createSky(scene, renderer, skyConfig, quality, {
+    worldScale,
+    sun: sunMode === 'none' ? false : driven,
+    ledger,
+  });
   // createSky writes scene.fogNode directly; put the game's value back and re-apply ours through the ledger.
   // A classic scene.fog counts as the game's fog too: a non-null fogNode would render in its place.
   const kitFog = scene.fogNode;
@@ -266,7 +298,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     ...(tone || (query && query.get('tone')) ? { tone: tone || query.get('tone') } : {}),
     occlusion: quality.ao ? occlusionScene : null,
     volumetricScene,
-    sun: sky.sun,
+    sun: sunSource === 'none' ? null : sky.sun,
     sky,
     upscale,
     mirror,
@@ -335,6 +367,23 @@ export function createDirectedLighting(renderer, scene, camera, {
     });
   };
 
+  // sun: 'drive' without a game sun at creation: watch for one on the shadow-scan cadence and switch once.
+  const findLateSun = () => {
+    if (sunMode !== 'drive' || sunSource !== 'kit') return;
+    const found = [];
+    scene.traverse((o) => { if (o.isDirectionalLight && !owned.has(o)) found.push(o); });
+    const next = pickSun(found);
+    if (!next) return;
+    const target = next.target;
+    const removed = sky.setSun(next);
+    // A replacement target the sky added is the kit's; the game's own target stays the game's.
+    if (next.target !== target) own(next.target);
+    if (removed) { owned.delete(removed); owned.delete(removed.target); }
+    sunSource = 'game';
+    for (const l of found) if (l !== next && !otherSuns.includes(l)) otherSuns.push(l);
+    console.warn(`directed-lighting: now driving the game's DirectionalLight "${next.name || next.uuid}" as the sun and removed the kit's own sun (sun: 'drive'). Cause: the light was added after createDirectedLighting, so the kit lit the scene with its own sun until now and materials recompile once. Fix: add your sun before creating the rig, or pass sun: 'add' to keep both or sun: 'none' to keep only yours.`);
+  };
+
   const rig = {
     ctx,
     renderer,
@@ -364,6 +413,10 @@ export function createDirectedLighting(renderer, scene, camera, {
     ledger,
     owned,
     respected,
+    /** Which light daylight drives: the game's, the kit's own, or none (`sun: 'none'`). */
+    get sunSource() { return sunSource; },
+    /** The game's directional lights the kit does not drive. */
+    otherSuns,
     /** @internal Marks an object the kit added after construction (and its descendants) as kit-owned. */
     own,
 
@@ -448,7 +501,10 @@ export function createDirectedLighting(renderer, scene, camera, {
         daylight.setAdaptation(1);
       }
       if (contact) contact.commit();
-      if (autoShadows && shadowFrame++ % 60 === 0) scanShadows();
+      if (shadowFrame++ % 60 === 0) {
+        findLateSun();
+        if (autoShadows) scanShadows();
+      }
     },
 
     render() {

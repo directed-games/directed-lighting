@@ -222,7 +222,13 @@ export const ATMOSPHERE: any;
 export const DEFAULT_LIGHT: any;
 export const PROBES: { cubemapSize: number; near: number; far: number; atLightmapLevel: boolean };
 export const SUN_SHADOW: { margin: number; bias: number; normalBias: number; radius: number };
-export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: { atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext; worldScale?: number }): any;
+export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: {
+  atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext; worldScale?: number;
+  /** null: the kit's own sun; a DirectionalLight: drive that light instead; false: a sun never added to the scene, castShadow false. */
+  sun?: THREE.DirectionalLight | false | null;
+  /** Records every write on a passed-in `sun`. */
+  ledger?: Ledger | null;
+}): any;
 export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { dispose(): void };
 
 export const STARFIELD_DEFAULTS: {
@@ -595,6 +601,10 @@ export interface DirectedLightingRig {
   owned: Set<THREE.Object3D>;
   /** Which game settings were already set and left alone (`scene.environment`, `scene.fogNode`). */
   respected: { environment: boolean; fog: boolean };
+  /** Which light daylight drives: the game's own, the kit's, or none (`sun: 'none'`). */
+  readonly sunSource: 'game' | 'kit' | 'none';
+  /** The game's directional lights the kit does not drive. */
+  otherSuns: THREE.DirectionalLight[];
   [key: string]: any;
 }
 export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {
@@ -603,6 +613,14 @@ export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: TH
   worldScale?: number;
   /** On the first update and every 60th after, give the game's new opaque meshes castShadow/receiveShadow. Default true. */
   autoShadows?: boolean;
+  /**
+   * 'drive' (default): light the game's brightest shadow-casting DirectionalLight (else brightest, else add the
+   * kit's and adopt a game sun added later) and scale its ambient/hemisphere fills by `fillScale`.
+   * 'add': add the kit's sun beside the game's lights. 'none': no sun; daylight still drives the sky colours.
+   */
+  sun?: 'drive' | 'add' | 'none';
+  /** With sun: 'drive', multiplies each game AmbientLight and HemisphereLight intensity. Default 0.35. */
+  fillScale?: number;
   [key: string]: any;
 }): DirectedLightingRig;
 

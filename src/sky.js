@@ -76,6 +76,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   wind = WIND,
   context: ctx = defaultContext,
   worldScale = 1,
+  sun: sunInput = null,
+  ledger = null,
 } = {}) {
   const A = mergeAtmosphere(atmosphereOverrides);
   const WS = worldScale;
@@ -222,32 +224,91 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
 
   const shadowMap = quality.shadowMap || 2048;
   const reach = (quality.shadowReach || 120) * WS;
-  const sun = new THREE.DirectionalLight(light.sun.colour, light.sun.intensity);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(shadowMap, shadowMap);
-  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 420 * WS });
-  sun.shadow.bias = shadowConfig.bias;
-  sun.shadow.normalBias = shadowConfig.normalBias;
-  sun.shadow.radius = shadowConfig.radius;
-  scene.add(sun, sun.target);
+  if (sunInput !== null && sunInput !== false && !(sunInput && sunInput.isDirectionalLight)) {
+    throw new Error(`createSky: sun must be null, false or a THREE.DirectionalLight, got ${String(sunInput)}. Pass null for the kit's own sun, false for none, or the game's DirectionalLight to drive it.`);
+  }
+  // `kitSun` is the light this sky created (null once it drives a game light); `sun` is the light it drives.
+  let kitSun = null;
+  let sun = null;
 
-  if ((quality.cascades || 1) > 1) {
-    const near = quality.shadowSplit && quality.shadowSplit * WS;
-    const csm = new CSMShadowNode(sun, {
-      cascades: quality.cascades,
-      maxFar: quality.shadowFar ? quality.shadowFar * WS : reach,
-      lightMargin: shadowConfig.margin * WS,
-      mode: near ? 'custom' : 'practical',
-      customSplitsCallback: (n, nearPlane, far, breaks) => {
-        for (let i = 1; i < n; i++) breaks.push(Math.min(0.9, (near * (far / near) ** ((i - 1) / Math.max(1, n - 1))) / far));
-        breaks.push(1);
-      },
-    });
-    csm.fade = true;
-    sun.shadow.shadowNode = csm;
+  // Points `light`'s shadow at the sky's reach and cascades. Writes on a game light go through `ledger`.
+  function configure(next, game) {
+    const write = (target, key, value) => {
+      if (game && ledger) ledger.set(target, key, value);
+      else target[key] = value;
+    };
+    if (game && ledger) {
+      // Per-frame writes (setLight, follow) land on colour, intensity and positions: keep their originals once.
+      const target = next.target;
+      const saved = {
+        colour: next.color.clone(), intensity: next.intensity,
+        position: next.position.clone(), targetPosition: target.position.clone(),
+      };
+      ledger.add({
+        apply() {},
+        revert() {
+          next.color.copy(saved.colour);
+          next.intensity = saved.intensity;
+          next.position.copy(saved.position);
+          target.position.copy(saved.targetPosition);
+          next.shadow.camera.updateProjectionMatrix();
+          target.updateMatrixWorld();
+        },
+      });
+      // follow() moves the target in world space, so it has to sit at the scene root.
+      if (!target.parent) {
+        ledger.add({ apply() { scene.add(target); }, revert() { scene.remove(target); } });
+      } else if (target.parent !== scene) {
+        const own = new THREE.Object3D();
+        own.name = 'sun-target';
+        scene.add(own);
+        ledger.set(next, 'target', own);
+      }
+    }
+    write(next, 'castShadow', true);
+    write(next.shadow.mapSize, 'x', shadowMap);
+    write(next.shadow.mapSize, 'y', shadowMap);
+    const cam = next.shadow.camera;
+    for (const [key, value] of Object.entries({ left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 420 * WS })) write(cam, key, value);
+    cam.updateProjectionMatrix();
+    write(next.shadow, 'bias', shadowConfig.bias);
+    write(next.shadow, 'normalBias', shadowConfig.normalBias);
+    write(next.shadow, 'radius', shadowConfig.radius);
+
+    if ((quality.cascades || 1) > 1) {
+      const near = quality.shadowSplit && quality.shadowSplit * WS;
+      const csm = new CSMShadowNode(next, {
+        cascades: quality.cascades,
+        maxFar: quality.shadowFar ? quality.shadowFar * WS : reach,
+        lightMargin: shadowConfig.margin * WS,
+        mode: near ? 'custom' : 'practical',
+        customSplitsCallback: (n, nearPlane, far, breaks) => {
+          for (let i = 1; i < n; i++) breaks.push(Math.min(0.9, (near * (far / near) ** ((i - 1) / Math.max(1, n - 1))) / far));
+          breaks.push(1);
+        },
+      });
+      csm.fade = true;
+      write(next.shadow, 'shadowNode', csm);
+    }
   }
 
+  if (sunInput && sunInput.isDirectionalLight) {
+    sun = sunInput;
+    configure(sun, true);
+  } else {
+    sun = kitSun = new THREE.DirectionalLight(light.sun.colour, light.sun.intensity);
+    if (sunInput === false) {
+      // No sun in the frame: daylight still drives sky colours through setLight, but nothing lights or shadows.
+      sun.castShadow = false;
+    } else {
+      configure(sun, false);
+      scene.add(sun, sun.target);
+    }
+  }
+
+  const followed = new THREE.Vector3();
   function follow(target) {
+    followed.copy(target);
     const snap = (reach * 2) / shadowMap * 4;
     const x = Math.round(target.x / snap) * snap, z = Math.round(target.z / snap) * snap;
     sun.target.position.set(x, 0, z);
@@ -290,6 +351,29 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     sun.intensity = intensity;
   }
 
+  /**
+   * Switches to driving the game's `next` light (configured through the ledger). The sky's own sun
+   * leaves the scene, so the frame never holds two suns. Returns the removed kit sun, or null.
+   */
+  function setSun(next) {
+    if (!next || !next.isDirectionalLight) {
+      throw new Error(`sky.setSun: expected a THREE.DirectionalLight, got ${String(next)}. Pass the game's DirectionalLight.`);
+    }
+    if (next === sun) return null;
+    const removed = kitSun;
+    configure(next, true);
+    next.color.copy(sun.color);
+    next.intensity = sun.intensity;
+    sun = next;
+    kitSun = null;
+    if (removed) {
+      scene.remove(removed, removed.target);
+      if (removed.shadow) removed.shadow.dispose();
+    }
+    follow(followed);
+    return removed;
+  }
+
   function dispose() {
     dome.geometry.dispose();
     dome.material.dispose();
@@ -301,7 +385,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   }
 
   return {
-    dome, starfield, sun, sunDir, sunUniform: uSun, follow, environment, setLight, dispose,
+    dome, starfield, get sun() { return sun; }, sunDir, sunUniform: uSun, follow, environment, setLight, setSun, dispose,
     setRadius, get radius() { return radius; },
     uniforms: u, worldScale: WS, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
   };
