@@ -25,7 +25,7 @@ renderer.setAnimationLoop(() => {
 
 - **Turnkey Facade & glTF Auto-Wirer (`directed-lighting/rig`)**:
   - `createDirectedLighting(renderer, scene, camera, opts)` — single-call orchestrator for sky, daylight, weather, post, volumetrics, auto-exposure, auto-scaler, hybrid BVH ray tracing, GPU lightmapping, path-tracing wipe, and `.dispose()`.
-  - `prepareGLTF(gltfOrRoot, rig, rules)` — sets shadow flags, wires IBL/`userData.trace` (never `lightsNode`, so your own lights stay visible), lists opaque meshes in `staticMeshes` (pass them to `rig.registerStatic` to merge), extracts emissive sources, and upgrades glass/water/foliage materials.
+  - `prepareGLTF(gltfOrRoot, rig, rules)` — sets shadow flags, wires `userData.trace` and (without a rig) IBL (never `lightsNode`, so your own lights stay visible), lists opaque meshes in `staticMeshes` (pass them to `rig.registerStatic` to merge), extracts emissive sources, and upgrades glass/water/foliage materials.
 - **Artist Look Workflow (`directed-lighting/presets`, `schemas/look.schema.json`)**:
   - `LOOK_THEMES` — 7 curated themes (`desert-cinema`, `cyberpunk-wet`, `nordic-fog`, `cathedral-chiaroscuro`, `studio-neutral`, `bleach-bypass`, `golden-hour`).
   - `serializeLook`, `applyLookPreset`, `validateLookPreset`, `encodeLookToParam`, `decodeLookFromParam` — one-click JSON export/import and `?look=...` share links with zero shader reloads.

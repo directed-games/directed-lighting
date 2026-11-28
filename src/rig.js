@@ -33,7 +33,8 @@ const DEFAULT_GLTF_PATTERNS = {
 
 /**
  * Drop-in enhancer for any loaded `.glb`/`.gltf` scene (`gltf` object or root `Object3D`):
- * - Sets shadow flags and wires `envMap` (never `lightsNode`, so the game's own lights stay visible)
+ * - Sets shadow flags; without a rig, wires `env` into `envMap` (with a rig the sky arrives through
+ *   `scene.environment`). Never sets `lightsNode`, so the game's own lights stay visible.
  * - Attaches `userData.trace` stand-in descriptors so WebGPU path tracing works cleanly
  * - Upgrades materials matching naming or `userData` hints (glass, water, foliage)
  * - Extracts emissive meshes for `createLampPoolController`
@@ -124,8 +125,9 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
       return;
     }
 
-    // Wire standard/node materials into the kit's IBL, light sets, shadows & path-tracer stand-ins
-    if (env && !mat.envMap) write(mat, 'envMap', env);
+    // Wire standard/node materials into the kit's IBL, shadows & path-tracer stand-ins. With a rig the
+    // sky arrives through scene.environment; a per-material envMap would override a game's own environment.
+    if (!rig && env && !mat.envMap) write(mat, 'envMap', env);
     if (!mat.userData.trace) {
       mat.userData.trace = {
         ...(mat.map ? { map: mat.map } : {}),

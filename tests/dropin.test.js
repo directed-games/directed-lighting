@@ -129,6 +129,15 @@ describe('coexist core', () => {
     expect(glass.castShadow).toBe(false);
     expect(rig.sky.dome.castShadow).toBe(false);
   });
+  it('leaves envMap alone when the game set its own environment', () => {
+    const scene = new THREE.Scene(), own = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    scene.environment = own;
+    const { rig } = makeTestRig({ scene });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    scene.add(mesh); rig.prepareGLTF(mesh);
+    expect(mesh.material.envMap).toBe(null);
+    expect(scene.environment).toBe(own);
+  });
   it('does not merge anything into static shadow proxies without addLevel', () => {
     const { rig, scene } = makeTestRig();
     const crate = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
