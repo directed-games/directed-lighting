@@ -857,7 +857,7 @@ describe('Bucket 2 & 4: Diagnostics, 16-Sampler Doctor, Debug Views & prepareGLT
     dv.dispose();
   });
 
-  it('auto-upgrades glTF materials (glass, water, static shadow casters) via prepareGLTF', () => {
+  it('auto-upgrades glTF materials (glass, water) and lists opaque meshes via prepareGLTF', () => {
     const root = new THREE.Group();
     const wall = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 1), new THREE.MeshStandardMaterial({ name: 'stone_wall' }));
     const windowMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshStandardMaterial({ name: 'cathedral_glass' }));
@@ -865,7 +865,7 @@ describe('Bucket 2 & 4: Diagnostics, 16-Sampler Doctor, Debug Views & prepareGLT
     root.add(wall, windowMesh, poolMesh);
 
     const env = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    const res = prepareGLTF({ scene: root }, null, { env, registerStatic: false });
+    const res = prepareGLTF({ scene: root }, null, { env });
     expect(res.staticMeshes).toContain(wall);
     expect(wall.material.envMap).toBe(env);
     expect(wall.material.userData.trace).toBeTruthy();

@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import * as THREE from 'three/webgpu';
+import { float } from 'three/tsl';
 import { createLedger } from '../src/ledger.js';
 import { makeTestRig } from './helpers/rig.js';
 
@@ -96,5 +98,41 @@ describe("worldScale haze cards", () => {
       return dust.children.find((c) => c.geometry && c.geometry.type === "PlaneGeometry").geometry.parameters.width;
     };
     expect(widthOf({ worldScale: 100 })).toBeCloseTo(widthOf({}) * 100);
+  });
+});
+
+describe('coexist core', () => {
+  it('sets scene.environment and keeps it for meshes added later', () => {
+    const { rig, scene } = makeTestRig();
+    expect(scene.environment).toBe(rig.env);
+  });
+  it('leaves a game environment and fog in place', () => {
+    const scene = new THREE.Scene(), own = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    scene.environment = own; scene.fogNode = float(0.5);
+    const { rig } = makeTestRig({ scene });
+    expect(scene.environment).toBe(own);
+    expect(rig.respected).toEqual({ environment: true, fog: true });
+  });
+  it('never hides the game\'s own lights from its materials', () => {
+    const { rig, scene } = makeTestRig();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardNodeMaterial());
+    scene.add(mesh); rig.prepareGLTF(mesh);
+    expect(mesh.material.lightsNode).toBeFalsy();
+  });
+  it('gives shadows to meshes added after creation, per slot, skipping transparent and kit-owned', () => {
+    const { rig, scene } = makeTestRig();
+    const multi = new THREE.Mesh(new THREE.BoxGeometry(), [new THREE.MeshStandardMaterial(), new THREE.MeshStandardMaterial({ transparent: true })]);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ transparent: true }));
+    scene.add(multi, glass);
+    for (let i = 0; i < 61; i++) rig.update(1 / 60);
+    expect(multi.castShadow).toBe(true);
+    expect(glass.castShadow).toBe(false);
+    expect(rig.sky.dome.castShadow).toBe(false);
+  });
+  it('does not merge anything into static shadow proxies without addLevel', () => {
+    const { rig, scene } = makeTestRig();
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    scene.add(crate); rig.prepareGLTF(crate); rig.update(1 / 60);
+    expect(crate.userData.mergedShadow).toBeFalsy();
   });
 });

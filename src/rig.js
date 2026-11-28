@@ -1,8 +1,8 @@
 // Turnkey high-level facade (`createDirectedLighting`) and drop-in glTF enhancer (`prepareGLTF`)
 // so any Three.js r187 WebGPU app can boot the entire directed-lighting stack in ~10 lines of code.
 import * as THREE from 'three/webgpu';
-import { lights } from 'three/tsl';
 import { createLightingContext } from './context.js';
+import { createLedger } from './ledger.js';
 import { QUALITY_PRESETS, withSettings } from './quality.js';
 import { upscaleSettings } from './upscale.js';
 import { createStill } from './still.js';
@@ -33,16 +33,18 @@ const DEFAULT_GLTF_PATTERNS = {
 
 /**
  * Drop-in enhancer for any loaded `.glb`/`.gltf` scene (`gltf` object or root `Object3D`):
- * - Sets shadow flags and wires `envMap` + `lightsNode`
+ * - Sets shadow flags and wires `envMap` (never `lightsNode`, so the game's own lights stay visible)
  * - Attaches `userData.trace` stand-in descriptors so WebGPU path tracing works cleanly
  * - Upgrades materials matching naming or `userData` hints (glass, water, foliage)
  * - Extracts emissive meshes for `createLampPoolController`
- * - Registers static opaque meshes for `mergeStillShadows` and `mergeStillDepth`
+ * - Lists opaque meshes in `staticMeshes` (never merges them; pass them to `rig.registerStatic` yourself)
+ *
+ * `lightsNode` only feeds the light sets of upgraded glass/water/foliage materials.
+ * With a rig, writes to the game's meshes and materials go through `rig.ledger`.
  */
 export function prepareGLTF(gltfOrRoot, rig = null, {
   env = rig ? rig.env : null,
   lightsNode = null,
-  registerStatic = true,
   upgradeGlass = true,
   upgradeWater = true,
   upgradeFoliage = true,
@@ -59,6 +61,12 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
   const glowingMeshes = [];
   const upgradedMaterials = [];
   const lightSets = lightsNode ? { still: lightsNode, dynamic: lightsNode, far: lightsNode } : {};
+  const ledger = rig && rig.ledger;
+  const write = (target, key, value) => {
+    if (target[key] === value) return;
+    if (ledger) ledger.set(target, key, value);
+    else target[key] = value;
+  };
 
   root.updateMatrixWorld(true);
   root.traverse((o) => {
@@ -117,8 +125,7 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
     }
 
     // Wire standard/node materials into the kit's IBL, light sets, shadows & path-tracer stand-ins
-    if (env && !mat.envMap) mat.envMap = env;
-    if (lightsNode && mat.isNodeMaterial && !mat.lightsNode) mat.lightsNode = lightsNode;
+    if (env && !mat.envMap) write(mat, 'envMap', env);
     if (!mat.userData.trace) {
       mat.userData.trace = {
         ...(mat.map ? { map: mat.map } : {}),
@@ -136,8 +143,8 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
     if (isEmissive) glowingMeshes.push(o);
 
     if (!o.isSkinnedMesh && !mat.transparent) {
-      o.castShadow = true;
-      o.receiveShadow = true;
+      write(o, 'castShadow', true);
+      write(o, 'receiveShadow', true);
       staticMeshes.push(o);
     }
   });
@@ -149,10 +156,6 @@ export function prepareGLTF(gltfOrRoot, rig = null, {
         : null
     ))
     : [];
-
-  if (registerStatic && rig && typeof rig.registerStatic === 'function' && staticMeshes.length) {
-    rig.registerStatic(staticMeshes);
-  }
 
   return {
     root,
@@ -198,8 +201,17 @@ export function createDirectedLighting(renderer, scene, camera, {
   context: userCtx = null,
   environment = 'sky',
   worldScale = 1,
+  autoShadows = true,
 } = {}) {
   const ctx = userCtx || createLightingContext();
+  const ledger = createLedger();
+  // Everything already in the scene belongs to the game; whatever appears during construction is the kit's.
+  const gameObjects = new Set();
+  scene.traverse((o) => gameObjects.add(o));
+  const owned = new Set();
+  const gameEnvironment = scene.environment;
+  const gameFog = scene.fogNode;
+  const respected = { environment: false, fog: false };
   const presetKey = query && QUALITY_PRESETS[query.get('quality')] ? query.get('quality') : (QUALITY_PRESETS[preset] ? preset : 'high');
   const { quality, changed } = withSettings(QUALITY_PRESETS[presetKey], query);
   const upscale = upscaleSettings(quality, query);
@@ -211,6 +223,11 @@ export function createDirectedLighting(renderer, scene, camera, {
   }
 
   const sky = createSky(scene, renderer, skyConfig, quality, { worldScale });
+  // createSky writes scene.fogNode directly; put the game's value back and re-apply ours through the ledger.
+  const kitFog = scene.fogNode;
+  scene.fogNode = gameFog;
+  if (gameFog) respected.fog = true;
+  else if (kitFog) ledger.set(scene, 'fogNode', kitFog);
   // Keep the dome inside the game's far plane (camera.far is read, never written).
   let fittedFar = null;
   const fitSky = () => {
@@ -224,6 +241,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   }
   if (environment !== 'sky') sky.environment = () => environment;
   const env = sky.environment();
+  if (gameEnvironment) respected.environment = true;
+  else ledger.set(scene, 'environment', env);
   const volumetricScene = userVolumetricScene || new THREE.Scene();
   const occlusionScene = new THREE.Scene();
 
@@ -285,6 +304,34 @@ export function createDirectedLighting(renderer, scene, camera, {
   let lastFrameMs = typeof performance !== 'undefined' ? performance.now() : 0;
   const defaultFollow = new THREE.Vector3();
 
+  // Marks objects the kit added (and their descendants) so coexist passes such as autoShadows skip them.
+  const own = (object) => { object.traverse((o) => owned.add(o)); };
+  // Runs `fn` and marks every object it added to the scene as kit-owned.
+  const adopt = (fn) => {
+    const before = new Set();
+    scene.traverse((o) => before.add(o));
+    const result = fn();
+    scene.traverse((o) => { if (!before.has(o)) owned.add(o); });
+    return result;
+  };
+  scene.traverse((o) => { if (!gameObjects.has(o)) owned.add(o); });
+
+  // Gives the game's meshes sun shadows: on the first update and every 60th after, each mesh not
+  // owned by the kit and not yet seen casts and receives, unless every material slot is transparent.
+  const shadowSeen = new Set();
+  let shadowFrame = 0;
+  const scanShadows = () => {
+    scene.traverse((o) => {
+      if (!o.isMesh || owned.has(o) || shadowSeen.has(o)) return;
+      shadowSeen.add(o);
+      if (!o.material || o.userData.mergedShadow) return;
+      const slots = Array.isArray(o.material) ? o.material : [o.material];
+      if (slots.every((m) => !m || m.transparent)) return;
+      if (!o.castShadow) ledger.set(o, 'castShadow', true);
+      if (!o.receiveShadow) ledger.set(o, 'receiveShadow', true);
+    });
+  };
+
   const rig = {
     ctx,
     renderer,
@@ -311,19 +358,21 @@ export function createDirectedLighting(renderer, scene, camera, {
     get raytracing() { return raytracing; },
     get pathtraced() { return pathtraced; },
     get lightmapper() { return lightmapper; },
+    ledger,
+    owned,
+    respected,
+    /** @internal Marks an object the kit added after construction (and its descendants) as kit-owned. */
+    own,
 
     registerStatic(meshes) {
       if (!meshes || !meshes.length) return;
-      mergeStillShadows(scene, meshes, sky.sun);
+      adopt(() => mergeStillShadows(scene, meshes, sky.sun));
       if (quality.ao || quality.reflect) mergeStillDepth(occlusionScene, meshes);
       if (raytracing) raytracing.rebuild(scene);
     },
 
     prepareGLTF(gltfOrRoot, opts = {}) {
-      return prepareGLTF(gltfOrRoot, rig, {
-        lightsNode: lights([sky.sun]),
-        ...opts,
-      });
+      return prepareGLTF(gltfOrRoot, rig, opts);
     },
 
     applyLook(presetOrId) {
@@ -396,6 +445,7 @@ export function createDirectedLighting(renderer, scene, camera, {
         daylight.setAdaptation(1);
       }
       if (contact) contact.commit();
+      if (autoShadows && shadowFrame++ % 60 === 0) scanShadows();
     },
 
     render() {

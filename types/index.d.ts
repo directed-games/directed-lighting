@@ -588,7 +588,23 @@ export interface Ledger {
   original(target: object, key: string): any;
 }
 export function createLedger(): Ledger;
-export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: { environment?: 'sky' | THREE.Texture; /** Scene units per metre (100 for centimetres). Default 1. */ worldScale?: number; [key: string]: any }): any;
+export interface DirectedLightingRig {
+  /** Records every write to a game-owned object or setting, so it can be reverted and reapplied. */
+  ledger: Ledger;
+  /** Every object the rig added to the scene; coexist passes such as autoShadows skip these. */
+  owned: Set<THREE.Object3D>;
+  /** Which game settings were already set and left alone (`scene.environment`, `scene.fogNode`). */
+  respected: { environment: boolean; fog: boolean };
+  [key: string]: any;
+}
+export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {
+  environment?: 'sky' | THREE.Texture;
+  /** Scene units per metre (100 for centimetres). Default 1. */
+  worldScale?: number;
+  /** On the first update and every 60th after, give the game's new opaque meshes castShadow/receiveShadow. Default true. */
+  autoShadows?: boolean;
+  [key: string]: any;
+}): DirectedLightingRig;
 
 // Shaders
 export const BAKED_FLOOR: { occlusion: number; sky: number };

@@ -396,8 +396,14 @@ export function buildFieldGlbScene({ scene, volumetricScene, sky, env, quality, 
     const prep = prepareGLTF(model, null, {
       env,
       lightsNode: dynamicLights,
-      registerStatic: false,
       context: ctx,
+    });
+    // prepareGLTF leaves lightsNode alone; this studio scene lights the model with its own set.
+    model.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        if (m && m.isNodeMaterial && !m.lightsNode) m.lightsNode = dynamicLights;
+      }
     });
 
     glbRoot.add(model);
