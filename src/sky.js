@@ -353,12 +353,12 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
 
   const H = A.hazeCards, cards = Math.round(H.count * dustScale);
   if (cards > 0) {
-    const geometry = new THREE.PlaneGeometry(H.size, H.size * 0.3);
+    const geometry = new THREE.PlaneGeometry(H.size * worldScale, H.size * worldScale * 0.3);
     const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false });
     const c = uv().sub(0.5);
     const soft = smoothstep(0.5, 0.0, abs(c.x)).mul(smoothstep(0.5, 0.1, abs(c.y)));
-    const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);
-    const near = smoothstep(4, 16, positionWorld.sub(cameraPosition).length());
+    const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08 / worldScale), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const near = smoothstep(4 * worldScale, 16 * worldScale, positionWorld.sub(cameraPosition).length());
     material.colorNode = vec4(u.haze.mul(1.25).mul(u.air), soft.mul(n).mul(near).mul(H.opacity).mul(u.murk));
     const mesh = new THREE.InstancedMesh(geometry, material, cards);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1);
@@ -367,7 +367,7 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
     const span = H.span ?? 190;
     const [ox, oz] = H.offset || [0, 0];
     for (let i = 0; i < cards; i++) {
-      p.set((rnd() - 0.5) * span + ox, 1.2 + rnd() * 3.5, (rnd() - 0.5) * span + oz);
+      p.set(((rnd() - 0.5) * span + ox) * worldScale, (1.2 + rnd() * 3.5) * worldScale, ((rnd() - 0.5) * span + oz) * worldScale);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * Math.PI);
       mesh.setMatrixAt(i, m.compose(p, q, s));
     }

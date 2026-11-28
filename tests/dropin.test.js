@@ -56,3 +56,14 @@ describe("worldScale", () => {
     expect(rig.contact.config.fadeHeight).toBeCloseTo(base.contact.config.fadeHeight * 100);
   });
 });
+
+describe("worldScale haze cards", () => {
+  it("scales haze card size with worldScale", () => {
+    const widthOf = (opts) => {
+      const { scene } = makeTestRig(opts);
+      const dust = scene.getObjectByName("dust");
+      return dust.children.find((c) => c.geometry && c.geometry.type === "PlaneGeometry").geometry.parameters.width;
+    };
+    expect(widthOf({ worldScale: 100 })).toBeCloseTo(widthOf({}) * 100);
+  });
+});
