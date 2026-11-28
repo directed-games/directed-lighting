@@ -9,7 +9,7 @@ import { createStill } from './still.js';
 import { createSky, createDust } from './sky.js';
 import { createDaylight } from './daylight.js';
 import { createWeather } from './weather.js';
-import { createPost } from './post.js';
+import { createPost, createPostNode, createPostGrade, applyTone } from './post.js';
 import { createReflection } from './reflect.js';
 import { createWarmup } from './warmup.js';
 import { createAutoExposure } from './grading.js';
@@ -27,6 +27,7 @@ import { createWaterMaterial, createGlassMaterial } from './shaders/water.js';
 import { createFoliageMaterial } from './shaders/foliage.js';
 
 const SUN_MODES = ['drive', 'add', 'none'];
+const POST_MODES = ['kit', 'node', 'none'];
 
 /** True when `light` gives light: positive intensity and it and every ancestor visible. */
 function isLit(light) {
@@ -224,7 +225,12 @@ export function createDirectedLighting(renderer, scene, camera, {
   autoShadows = true,
   sun: sunMode = 'drive',
   fillScale = 0.35,
+  post: postMode = 'kit',
 } = {}) {
+  if (!POST_MODES.includes(postMode)) {
+    throw new Error(`createDirectedLighting: post must be 'kit', 'node' or 'none', got ${String(postMode)}. Pass post: 'kit' to let the kit render the frame, 'node' to get rig.outputNode(colour) for your own RenderPipeline, or 'none' for lighting only with your own renderer.render().`);
+  }
+  const kitPost = postMode === 'kit';
   const ctx = userCtx || createLightingContext();
   const ledger = createLedger();
   // Everything already in the scene belongs to the game; whatever appears during construction is the kit's.
@@ -297,7 +303,8 @@ export function createDirectedLighting(renderer, scene, camera, {
 
   if (enableDust) createDust(scene, quality, sky, { context: ctx, worldScale });
 
-  const mirror = enableMirror && quality.reflect ? createReflection({
+  // The mirror composites inside the kit's post, so only post: 'kit' builds it.
+  const mirror = kitPost && enableMirror && quality.reflect ? createReflection({
     renderer,
     camera,
     quality: quality.reflect,
@@ -308,8 +315,10 @@ export function createDirectedLighting(renderer, scene, camera, {
     context: ctx,
   }) : null;
 
-  const post = createPost(renderer, scene, camera, quality, {
-    ...(tone || (query && query.get('tone')) ? { tone: tone || query.get('tone') } : {}),
+  const toneName = tone || (query && query.get('tone')) || undefined;
+  // post: 'kit' renders the frame; rebuilt with the same options when the sun changes.
+  const buildPost = () => createPost(renderer, scene, camera, quality, {
+    ...(toneName ? { tone: toneName } : {}),
     occlusion: quality.ao ? occlusionScene : null,
     volumetricScene,
     sun: sunSource === 'none' ? null : sky.sun,
@@ -317,9 +326,20 @@ export function createDirectedLighting(renderer, scene, camera, {
     upscale,
     mirror,
     config: postConfig,
+    ledger,
     context: ctx,
   });
+  let post = kitPost ? buildPost() : null;
+  // post: 'node' tone maps in its output node, so it owns the renderer's tone mapping too.
+  if (postMode === 'node') applyTone(renderer, toneName, postConfig, ledger);
+  // Shared by every rig.outputNode() graph and by looks, so grade changes reach all of them.
+  const nodeGrade = postMode === 'node' ? createPostGrade(postConfig) : null;
+  // The post looks and audit see: the kit's post, or the node graph's grade uniforms.
+  const lookPost = () => post || nodeGrade;
 
+  // post: 'none' leaves the renderer's exposure alone: daylight exposes a private target, and
+  // update() scales the sun and sky by private / renderer exposure instead.
+  const privateExposure = postMode === 'none' ? { toneMappingExposure: 1 } : null;
   const daylight = createDaylight({
     sky,
     renderer,
@@ -328,11 +348,26 @@ export function createDirectedLighting(renderer, scene, camera, {
     hour,
     minutes: dayMinutes,
     context: ctx,
+    ...(privateExposure ? { exposureTarget: privateExposure } : {}),
   });
+  const matchExposure = () => {
+    if (!privateExposure) return;
+    const game = renderer.toneMappingExposure;
+    // A game exposure of 0 (or unset) renders black whatever the kit does; keep the last scale.
+    if (!(game > 0)) return;
+    sky.setExposureScale(privateExposure.toneMappingExposure / game);
+  };
+  matchExposure();
   const weather = createWeather({ sky, query, hold: initialWeather });
   const warmup = createWarmup(scene, { frames: 3 });
   const autoExposure = createAutoExposure({ enabled: enableAutoExposure });
-  const autoScaler = createAutoScaler({ post, renderer, targetFps, enabled: enableAutoScaler, context: ctx });
+  // Reads rig's current post, which a late sun switch replaces. Outside post: 'kit' there is no scene
+  // pass to scale and the renderer's mip bias is the game's, so the scaler only measures.
+  const scaledPost = kitPost ? {
+    get scenePass() { return post.scenePass; },
+    get upscale() { return post.upscale; },
+  } : null;
+  const autoScaler = createAutoScaler({ post: scaledPost, renderer: kitPost ? renderer : null, targetFps, enabled: enableAutoScaler, context: ctx });
   const contact = enableContactShadows ? createContactShadows(scene, undefined, { worldScale }) : null;
   if (contact) {
     contact.mesh.userData.trace = false;
@@ -342,9 +377,9 @@ export function createDirectedLighting(renderer, scene, camera, {
 
   const lookFromUrl = query ? decodeLookFromParam(query.get('look')) : null;
   if (lookFromUrl) {
-    applyLookPreset(lookFromUrl, { daylight, weather, sky, post, context: ctx });
+    applyLookPreset(lookFromUrl, { daylight, weather, sky, post: lookPost(), context: ctx });
   } else if (look) {
-    applyLookPreset(look, { daylight, weather, sky, post, context: ctx });
+    applyLookPreset(look, { daylight, weather, sky, post: lookPost(), context: ctx });
   }
 
   let raytracing = null;
@@ -389,7 +424,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   const levels = createLevels({
     scene,
     sun: () => sky.sun,
-    occlusionScene,
+    // Depth proxies feed the kit's AO prepass and mirror, which only post: 'kit' builds.
+    occlusionScene: kitPost ? occlusionScene : null,
     quality,
     contact,
     ledger,
@@ -397,6 +433,26 @@ export function createDirectedLighting(renderer, scene, camera, {
     prepare: autoShadows ? (o) => { if (!shadowSeen.has(o)) giveShadows(o); } : null,
   });
   let warnedRegisterStatic = false;
+
+  // Contact shadows and shadow god rays hold the sun post was built with, so a new sun needs a new
+  // post. Live settings (grade, custom LUT, sharpness, fog, DoF, aberration, ray tracing) carry over.
+  const rebuildPost = () => {
+    const old = post;
+    const next = buildPost();
+    next.gradeAmount.value = old.gradeAmount.value;
+    next.sharpness.value = old.sharpness.value;
+    if (old.customLut.activeTexture) next.setCustomLUT(old.customLut.activeTexture, old.customLut.size.value);
+    if (old.volumetricFog && next.volumetricFog && old.volumetricFog.intensity && next.volumetricFog.intensity) {
+      next.volumetricFog.intensity.value = old.volumetricFog.intensity.value;
+    }
+    if (old.dof && next.dof) for (const key of ['focusDistance', 'focalLength', 'bokehScale']) next.dof[key].value = old.dof[key].value;
+    if (old.chromaticAberration && next.chromaticAberration) next.chromaticAberration.value = old.chromaticAberration.value;
+    if (raytracing) {
+      next.scenePass.contextNode = raytracing.createContextNode({ sun: sky.sun, baseContext: next.scenePass.contextNode || null });
+    }
+    old.dispose();
+    post = next;
+  };
 
   // sun: 'drive' without a game sun at creation: watch for one on the shadow-scan cadence and switch once.
   const findLateSun = () => {
@@ -415,6 +471,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     for (const l of found) if (l !== next && !otherSuns.includes(l)) otherSuns.push(l);
     const listed = otherSuns.indexOf(next);
     if (listed !== -1) otherSuns.splice(listed, 1);
+    if (kitPost) rebuildPost();
     console.warn(`directed-lighting: now driving the game's DirectionalLight "${next.name || next.uuid}" as the sun and removed the kit's own sun (sun: 'drive'). Cause: the light was added after createDirectedLighting, so the kit lit the scene with its own sun until now and materials recompile once. Fix: add your sun before creating the rig, or pass sun: 'add' to keep both or sun: 'none' to keep only yours.`);
   };
 
@@ -433,7 +490,10 @@ export function createDirectedLighting(renderer, scene, camera, {
     volumetricScene,
     occlusionScene,
     mirror,
-    post,
+    /** How post-processing works: 'kit' renders the frame, 'node' hands out outputNode(), 'none' is lighting only. */
+    postMode,
+    /** The kit's post (createPost) with post: 'kit', else null. A late sun switch replaces it. */
+    get post() { return post; },
     daylight,
     weather,
     warmup,
@@ -492,11 +552,38 @@ export function createDirectedLighting(renderer, scene, camera, {
     },
 
     applyLook(presetOrId) {
-      return applyLookPreset(presetOrId, { daylight, weather, sky, post, context: ctx });
+      return applyLookPreset(presetOrId, { daylight, weather, sky, post: lookPost(), context: ctx });
     },
 
     exportLook(name = 'Custom Look') {
-      return serializeLook({ name, daylight, weather, sky, post, context: ctx });
+      return serializeLook({ name, daylight, weather, sky, post: lookPost(), context: ctx });
+    },
+
+    /**
+     * post: 'node' only. Returns the kit's bloom, tone mapping, LUT and live grading, vignette and grain
+     * over `colorNode`, for your RenderPipeline's outputNode (with `outputColorTransform = false`).
+     * Each call builds a fresh graph on the same grade uniforms.
+     */
+    outputNode(colorNode) {
+      if (postMode !== 'node') {
+        throw new Error(`rig.outputNode: needs post: 'node', but this rig was created with post: '${postMode}'. Cause: only post: 'node' hands its stages to your own RenderPipeline. Fix: pass post: 'node' to createDirectedLighting${kitPost ? ', or keep post: \'kit\' and call rig.render()' : ''}.`);
+      }
+      if (!colorNode || !colorNode.isNode) {
+        throw new Error(`rig.outputNode: expected a TSL node for the scene colour, got ${String(colorNode)}. Cause: a texture or plain value was passed. Fix: pass your scene pass colour, e.g. rig.outputNode(pass(scene, camera).getTextureNode('output')).`);
+      }
+      return createPostNode(colorNode, quality, {
+        config: postConfig,
+        context: ctx,
+        gradeAmount: nodeGrade.gradeAmount,
+        customLut: nodeGrade.customLut,
+      }).node;
+    },
+
+    /** Installs a `.cube` LUT on the kit's grading: its post, or every outputNode() graph (null reverts). */
+    setCustomLUT(lutTexture, size) {
+      if (post) return post.setCustomLUT(lutTexture, size);
+      if (nodeGrade) return nodeGrade.setCustomLUT(lutTexture, size);
+      throw new Error("rig.setCustomLUT: post: 'none' has no grading. Cause: the game renders its own frame, so the kit applies no LUT. Fix: pass post: 'kit' or 'node' to createDirectedLighting, or apply the LUT in your own pipeline.");
     },
 
     setDebugView(mode) {
@@ -509,6 +596,9 @@ export function createDirectedLighting(renderer, scene, camera, {
 
     /** Builds & attaches real-time GPU BVH ray-traced sun shadows and RTAO to `scenePass`. */
     async enableRayTracing(opts = {}) {
+      if (!kitPost) {
+        throw new Error(`rig.enableRayTracing: needs post: 'kit', but this rig was created with post: '${postMode}'. Cause: ray-traced shadows and RTAO attach to the kit's scene pass. Fix: pass post: 'kit' to createDirectedLighting.`);
+      }
       if (raytracing) { raytracing.dispose(); raytracing = null; }
       raytracing = await createRayTracedLighting(scene, opts);
       post.scenePass.contextNode = raytracing.createContextNode({
@@ -525,6 +615,9 @@ export function createDirectedLighting(renderer, scene, camera, {
         return null;
       }
       if (pathtraced) return pathtraced;
+      if (!kitPost) {
+        throw new Error(`rig.enablePathTracing: needs post: 'kit', but this rig was created with post: '${postMode}'. Cause: the path-traced reference replaces the frame the kit renders. Fix: pass post: 'kit' to createDirectedLighting.`);
+      }
       const { createPathTraced } = await import('./pathtraced.js');
       pathtraced = await createPathTraced({ renderer, scene, camera, sky, post, context: ctx, ...opts });
       return pathtraced;
@@ -560,6 +653,9 @@ export function createDirectedLighting(renderer, scene, camera, {
       } else if (daylight.setAdaptation && daylight.adaptation !== 1) {
         daylight.setAdaptation(1);
       }
+      matchExposure();
+      // The kit only renders with post: 'kit'; otherwise frames are counted here.
+      if (!kitPost) warmup.step();
       levels.update();
       if (contact) contact.commit();
       if (shadowFrame++ % 60 === 0) {
@@ -570,6 +666,13 @@ export function createDirectedLighting(renderer, scene, camera, {
     },
 
     render() {
+      if (postMode === 'node') {
+        throw new Error("rig.render: post: 'node' renders through your pipeline; call renderPipeline.render() and set pipeline.outputColorTransform = false. Cause: with post: 'node' the kit builds no pipeline of its own. Fix: set pipeline.outputNode = rig.outputNode(scenePassColour) and call pipeline.render() each frame instead of rig.render(), or pass post: 'kit' to let the kit render.");
+      }
+      if (postMode === 'none') {
+        renderer.render(scene, camera);
+        return;
+      }
       if (pathtraced) {
         pathtraced.render();
       } else {
@@ -599,7 +702,8 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (lightmapper) { lightmapper.dispose(); lightmapper = null; }
       levels.dispose();
       debugViews.dispose();
-      post.dispose();
+      if (post) post.dispose();
+      if (nodeGrade) nodeGrade.dispose();
       if (mirror && mirror.dispose) mirror.dispose();
     },
   };

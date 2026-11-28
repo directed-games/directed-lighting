@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
-import { float } from 'three/tsl';
+import { float, vec4 } from 'three/tsl';
 import { createLedger } from '../src/ledger.js';
 import { SHADOW_ONLY } from '../src/shadows.js';
 import { makeTestRig } from './helpers/rig.js';
@@ -476,5 +476,90 @@ describe('levels and actors', () => {
     expect(warn.mock.calls.filter(([m]) => /registerStatic is renamed addLevel/.test(m)).length).toBe(1);
     expect(a.userData.mergedShadow).toBe(true);
     warn.mockRestore();
+  });
+});
+
+describe('post option', () => {
+  it('leaves renderer tone mapping alone with post: none', () => {
+    const { rig, renderer } = makeTestRig({ post: 'none', rendererToneMapping: THREE.NeutralToneMapping, rendererExposure: 0.8 });
+    for (let i = 0; i < 5; i++) rig.update(1 / 60);
+    expect(renderer.toneMapping).toBe(THREE.NeutralToneMapping);
+    expect(renderer.toneMappingExposure).toBe(0.8);
+  });
+  it('returns an output node with post: node and refuses rig.render()', () => {
+    const { rig } = makeTestRig({ post: 'node' });
+    expect(rig.post).toBeNull();
+    expect(rig.outputNode(vec4(0.5)).isNode).toBe(true);
+    expect(() => rig.render()).toThrow(/outputColorTransform = false/);
+  });
+  it('owns tone mapping with post: kit', () => {
+    const { rig, renderer } = makeTestRig({ post: 'kit', rendererToneMapping: THREE.NoToneMapping });
+    expect(renderer.toneMapping).not.toBe(THREE.NoToneMapping);
+    expect(rig.ledger.original(renderer, 'toneMapping')).toBe(THREE.NoToneMapping);
+  });
+  it('writes tone mapping through the ledger with post: node', () => {
+    const { rig, renderer } = makeTestRig({ post: 'node', rendererToneMapping: THREE.NoToneMapping, rendererExposure: 0.7 });
+    expect(rig.postMode).toBe('node');
+    expect(renderer.toneMapping).not.toBe(THREE.NoToneMapping);
+    rig.ledger.revert();
+    expect(renderer.toneMapping).toBe(THREE.NoToneMapping);
+    expect(renderer.toneMappingExposure).toBe(0.7);
+  });
+  it('scales sun and sky to the game exposure with post: none', () => {
+    const one = makeTestRig({ post: 'none', rendererExposure: 1 }).rig;
+    const half = makeTestRig({ post: 'none', rendererExposure: 0.5 }).rig;
+    one.update(1 / 60); half.update(1 / 60);
+    expect(half.sky.sun.intensity).toBeCloseTo(one.sky.sun.intensity * 2);
+    expect(half.sky.uniforms.gain.value).toBeCloseTo(one.sky.uniforms.gain.value * 2);
+  });
+  it('survives a renderer exposure of 0 with post: none', () => {
+    const { rig, renderer } = makeTestRig({ post: 'none', rendererExposure: 0 });
+    rig.update(1 / 60);
+    expect(Number.isFinite(rig.sky.sun.intensity)).toBe(true);
+    expect(renderer.toneMappingExposure).toBe(0);
+  });
+  it('renders with renderer.render with post: none', () => {
+    const { rig, renderer, scene, camera } = makeTestRig({ post: 'none' });
+    renderer.render = vi.fn();
+    rig.render();
+    expect(renderer.render).toHaveBeenCalledWith(scene, camera);
+  });
+  it('builds outputNode graphs that share one grade, and builds no kit post stages', () => {
+    const { rig } = makeTestRig({ post: 'node', preset: 'high' });
+    const a = rig.outputNode(vec4(0.5)), b = rig.outputNode(vec4(0.2));
+    expect(a).not.toBe(b);
+    expect(rig.mirror).toBeNull();
+    expect(() => rig.outputNode({})).toThrow(/TSL node/);
+    rig.applyLook({ ...rig.exportLook(), gradeIntensity: 0.3 });
+    expect(rig.exportLook().gradeIntensity).toBeCloseTo(0.3);
+  });
+  it('exports createPostNode from the public index', async () => {
+    const { createPostNode } = await import('../src/index.js');
+    const made = createPostNode(vec4(0.5), { bloom: true, grain: true });
+    expect(made.node.isNode).toBe(true);
+    expect(made.gradeAmount.isNode).toBe(true);
+    expect(() => createPostNode(null)).toThrow(/getTextureNode/);
+    made.dispose();
+  });
+  it('refuses outputNode outside post: node', () => {
+    const { rig } = makeTestRig();
+    expect(() => rig.outputNode(vec4(0.5))).toThrow(/post: 'node'/);
+  });
+  it('rejects an unknown post mode with the fix', () => {
+    expect(() => makeTestRig({ post: 'custom' })).toThrow(/post: 'kit'/);
+  });
+  it('rebuilds post with the new sun after a late sun switch', () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    const before = rig.post;
+    expect(before.sun).toBe(rig.sky.sun);
+    before.gradeAmount.value = 0.4;
+    const late = new THREE.DirectionalLight('#fff', 3); late.castShadow = true; scene.add(late);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rig.update(1 / 60);
+    warn.mockRestore();
+    expect(rig.sky.sun).toBe(late);
+    expect(rig.post).not.toBe(before);
+    expect(rig.post.sun).toBe(late);
+    expect(rig.post.gradeAmount.value).toBeCloseTo(0.4);
   });
 });

@@ -151,6 +151,108 @@ export function displayOf(colour, gradeAmount = uniform(POST.grade.intensity), {
   return vec4(rgb.mul(float(1).sub(dot(centred, centred).mul(config.vignette * 2.4))), 1);
 }
 
+/**
+ * Writes the kit's tone mapping and its base exposure to `renderer`, through `ledger` when given.
+ * The kit owns both whenever it tone maps the frame (`post: 'kit'` and `post: 'node'`).
+ */
+export function applyTone(renderer, tone = POST.tone, configOverrides = null, ledger = null) {
+  const P = mergePostConfig(configOverrides);
+  const write = (key, value) => {
+    if (ledger) ledger.set(renderer, key, value);
+    else renderer[key] = value;
+  };
+  write('toneMapping', tone === 'aces' ? THREE.ACESFilmicToneMapping : THREE.AgXToneMapping);
+  write('toneMappingExposure', P.exposure[tone] ?? 1);
+}
+
+// Selective bloom over `colour`; returns the summed colour and the bloom pass.
+function addBloom(colour, P, ctx, scale = 1) {
+  const bloomPass = bloom(colour, ctx.hourly.bloom.mul(ctx.hourly.bloomGain), P.bloom.radius, P.bloom.threshold);
+  bloomPass.setResolutionScale(bloomPass.getResolutionScale() * scale);
+  return { colour: colour.add(bloomPass), bloomPass };
+}
+
+// Film grain on the display colour, weaker in highlights.
+function addGrain(display, P) {
+  const noise = fract(sin(dot(screenUV.add(fract(time)), vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
+  return vec4(display.rgb.add(noise.mul(P.grain).mul(float(1).sub(luminance(display.rgb).mul(0.6)))), 1);
+}
+
+// Custom `.cube` LUT slot, live swappable without rebuilding: identity until `set` installs one;
+// `set(null)` reverts to the hourly LUTs alone.
+function createCustomLut() {
+  const identityLut = makeIdentityLUT(8);
+  const lut = {
+    texNode: texture3D(identityLut),
+    size: uniform(8),
+    mix: uniform(0),
+    activeTexture: null,
+    set(lutTexture, size = 32) {
+      if (!lutTexture) {
+        lut.texNode.value = identityLut;
+        lut.size.value = 8;
+        lut.mix.value = 0;
+        lut.activeTexture = null;
+        return;
+      }
+      lut.texNode.value = lutTexture;
+      lut.size.value = size;
+      lut.mix.value = 1;
+      lut.activeTexture = lutTexture;
+    },
+    dispose() { identityLut.dispose(); },
+  };
+  return lut;
+}
+
+/**
+ * The scene-colour-only part of the kit's post: bloom (if `quality.bloom`), tone mapping, hourly and
+ * custom LUTs, live grading and vignette (`displayOf`), and grain (if `quality.grain`). Use `node` as a
+ * host `RenderPipeline`'s output with `pipeline.outputColorTransform = false`; tone mapping comes from
+ * `renderer.toneMapping`. Pass `gradeAmount` and `customLut` to share them between several nodes.
+ */
+export function createPostNode(colorNode, quality = {}, {
+  context: ctx = defaultContext,
+  config: configOverrides = null,
+  gradeAmount = null,
+  customLut = null,
+} = {}) {
+  if (!colorNode || !colorNode.isNode) {
+    throw new Error(`createPostNode: expected a TSL node for the scene colour, got ${String(colorNode)}. Cause: a texture or plain value was passed. Fix: pass your scene pass colour, e.g. pass(scene, camera).getTextureNode('output').`);
+  }
+  const P = mergePostConfig(configOverrides);
+  const lut = customLut || createCustomLut();
+  const amount = gradeAmount || uniform(P.grade.intensity);
+  return buildPostNode(colorNode, quality, P, ctx, amount, lut, !customLut);
+}
+
+/**
+ * Grade uniforms to share between several `createPostNode` graphs (pass `gradeAmount` and `customLut`),
+ * so one `setCustomLUT` or grade change reaches all of them.
+ */
+export function createPostGrade(configOverrides = null) {
+  const P = mergePostConfig(configOverrides);
+  const lut = createCustomLut();
+  return { gradeAmount: uniform(P.grade.intensity), customLut: lut, setCustomLUT: lut.set, dispose: lut.dispose };
+}
+
+function buildPostNode(colorNode, quality, P, ctx, amount, lut, ownsLut) {
+  let colour = colorNode;
+  if (quality.bloom) colour = addBloom(colour, P, ctx).colour;
+  let node = displayOf(colour, amount, { config: P, customLut: lut, context: ctx });
+  if (quality.grain) node = addGrain(node, P);
+  return {
+    node,
+    gradeAmount: amount,
+    /** Installs a loaded `.cube` 3D LUT texture live (pass null to revert to hourly LUTs). */
+    setCustomLUT: lut.set,
+    /** The LUT slot; pass it as `customLut` to share it with another node. */
+    customLut: lut,
+    /** Frees the identity LUT this call made (none when `customLut` was passed in). */
+    dispose() { if (ownsLut) lut.dispose(); },
+  };
+}
+
 export function createPost(renderer, scene, camera, quality = {}, {
   tone = POST.tone,
   occlusion = null,
@@ -162,13 +264,13 @@ export function createPost(renderer, scene, camera, quality = {}, {
   upscale = { scale: 1, sharpness: 2, fsr: false },
   mirror = null,
   config: configOverrides = null,
+  ledger = null,
   context: ctx = defaultContext,
 } = {}) {
   const P = mergePostConfig(configOverrides);
   const scale = upscale.scale ?? 1;
   applyMipBias(renderer, scale, { context: ctx });
-  renderer.toneMapping = tone === 'aces' ? THREE.ACESFilmicToneMapping : THREE.AgXToneMapping;
-  renderer.toneMappingExposure = P.exposure[tone] ?? 1;
+  applyTone(renderer, tone, configOverrides, ledger);
 
   const pipeline = new THREE.RenderPipeline(renderer);
   pipeline.outputColorTransform = false;
@@ -334,9 +436,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
   }
 
   if (quality.bloom) {
-    bloomPass = bloom(colour, ctx.hourly.bloom.mul(ctx.hourly.bloomGain), P.bloom.radius, P.bloom.threshold);
-    bloomPass.setResolutionScale(bloomPass.getResolutionScale() * scale);
-    colour = colour.add(bloomPass);
+    ({ colour, bloomPass } = addBloom(colour, P, ctx, scale));
     if (quality.lensflare) {
       const lfCfg = typeof quality.lensflare === 'object' ? { ...P.lensflare, ...quality.lensflare } : P.lensflare;
       const flare = lensflare(bloomPass, {
@@ -399,13 +499,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
   }
 
   // Custom `.cube` LUT slot (live swappable without rebuilding pipeline)
-  const identityLut = makeIdentityLUT(8);
-  const customLut = {
-    texNode: texture3D(identityLut),
-    size: uniform(8),
-    mix: uniform(0),
-    activeTexture: null,
-  };
+  const customLut = createCustomLut();
 
   const gradeAmount = uniform(P.grade.intensity);
   let display = displayOf(colour, gradeAmount, { config: P, customLut, context: ctx });
@@ -431,8 +525,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
   const sharpness = uniform(upscale.sharpness ?? 0.25);
   if (upscale.fsr) display = fsr1(low(display), sharpness);
   if (quality.grain) {
-    const noise = fract(sin(dot(screenUV.add(fract(time)), vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
-    display = vec4(display.rgb.add(noise.mul(P.grain).mul(float(1).sub(luminance(display.rgb).mul(0.6)))), 1);
+    display = addGrain(display, P);
   }
   pipeline.outputNode = display;
 
@@ -455,19 +548,11 @@ export function createPost(renderer, scene, camera, quality = {}, {
     /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
     prePass,
     /** Installs a loaded `.cube` 3D LUT texture live (pass null to revert to hourly LUTs). */
-    setCustomLUT(lutTexture, size = 32) {
-      if (!lutTexture) {
-        customLut.texNode.value = identityLut;
-        customLut.size.value = 8;
-        customLut.mix.value = 0;
-        customLut.activeTexture = null;
-        return;
-      }
-      customLut.texNode.value = lutTexture;
-      customLut.size.value = size;
-      customLut.mix.value = 1;
-      customLut.activeTexture = lutTexture;
-    },
+    setCustomLUT: customLut.set,
+    /** The LUT slot: `activeTexture` and `size.value` hold the installed `.cube` LUT, if any. */
+    customLut,
+    /** The sun that contact shadows and shadow god rays were built for. */
+    sun,
     render() {
       // Shared by the colour and shadow passes so a faded plant and its shadow drop out together
       // (see `fadeMask`). The dither only animates when temporal AA is there to resolve it.
@@ -499,7 +584,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
       pipeline.render();
     },
     dispose() {
-      identityLut.dispose();
+      customLut.dispose();
       pipeline.dispose && pipeline.dispose();
     },
   };

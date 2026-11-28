@@ -359,11 +359,23 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     return env.target.texture;
   }
 
+  // Multiplies the sun intensity and sky gain (post: 'none' matches them to the game's exposure).
+  const baseGain = u.gain.value;
+  let exposureScale = 1;
+  let lightIntensity = sun.intensity;
   function setLight(toward, colour, intensity) {
     sunDir.copy(toward).normalize();
     uSun.value.copy(sunDir);
     sun.color.copy(colour);
-    sun.intensity = intensity;
+    lightIntensity = intensity;
+    sun.intensity = intensity * exposureScale;
+  }
+
+  /** Scales the sun intensity (now and in every `setLight`) and `uniforms.gain` by `k`; never compounds. */
+  function setExposureScale(k) {
+    exposureScale = k;
+    u.gain.value = baseGain * k;
+    sun.intensity = lightIntensity * k;
   }
 
   /**
@@ -401,6 +413,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
 
   return {
     dome, starfield, get sun() { return sun; }, sunDir, sunUniform: uSun, follow, environment, setLight, setSun, dispose,
+    setExposureScale, get exposureScale() { return exposureScale; },
     setRadius, get radius() { return radius; },
     uniforms: u, worldScale: WS, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
   };

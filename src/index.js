@@ -46,7 +46,7 @@ export { DAY, sunAt, tiltFor, keysAt, createDaylight } from './daylight.js';
 export { WEATHER, createWeather } from './weather.js';
 export { STORM_DEFAULTS, createStormSystem } from './storm.js';
 export { createTourController, createSunScrubber, createFlashlight, captureScreenshot } from './tour.js';
-export { POST, hourly, GRADE_NAMES, makeGradeLUT, makeIdentityLUT, displayOf, createPost } from './post.js';
+export { POST, hourly, GRADE_NAMES, makeGradeLUT, makeIdentityLUT, displayOf, createPost, createPostNode, createPostGrade } from './post.js';
 export { REFLECT, reflectOutput, reflectBlend, groundReflect, createReflection } from './reflect.js';
 export { LAMP_LIGHTS, createLampPools, extractEmissiveSources, createLampPoolController } from './lamps.js';
 export {

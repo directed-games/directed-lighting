@@ -228,7 +228,7 @@ export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, li
   sun?: THREE.DirectionalLight | false | null;
   /** Records every write on a passed-in `sun`. */
   ledger?: Ledger | null;
-}): any;
+}): any; // includes setExposureScale(k: number): scales sun intensity (also in every setLight) and uniforms.gain by k
 export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { dispose(): void };
 
 export const STARFIELD_DEFAULTS: {
@@ -292,6 +292,8 @@ export function createDaylight(options: {
   bloomStrength?: number;
   gradeNames?: string[];
   context?: LightingContext;
+  /** Where exposure is read (as the base) and written each apply. Default: `renderer`. */
+  exposureTarget?: { toneMappingExposure: number };
 }): {
   readonly hour: number;
   setHour(h: number, options?: { refreshEnv?: boolean }): void;
@@ -394,8 +396,14 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   upscale?: { scale: number; sharpness?: number; fsr?: boolean };
   mirror?: any;
   config?: any;
+  /** Records the renderer's tone mapping and exposure before overwriting them. */
+  ledger?: Ledger | null;
   context?: LightingContext;
 }): {
+  /** The sun that contact shadows and shadow god rays were built for. */
+  sun: THREE.DirectionalLight | null;
+  /** The custom LUT slot: the installed `.cube` texture (or null) and its size. */
+  customLut: PostCustomLut;
   pipeline: any;
   scenePass: any;
   gradeAmount: UniformNode<number>;
@@ -413,6 +421,41 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   prePass: any | null;
   setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
   render(): void;
+  dispose(): void;
+};
+export interface PostCustomLut {
+  texNode: any;
+  size: UniformNode<number>;
+  mix: UniformNode<number>;
+  activeTexture: THREE.Data3DTexture | null;
+  set(lutTexture: THREE.Data3DTexture | null, size?: number): void;
+  dispose(): void;
+}
+/**
+ * The scene-colour-only stages of the kit's post: bloom (if `quality.bloom`), tone mapping, hourly and custom
+ * LUTs, live grading and vignette, and grain (if `quality.grain`). Use `node` as a RenderPipeline's outputNode
+ * with `outputColorTransform = false`; tone mapping comes from `renderer.toneMapping`.
+ */
+export function createPostNode(colorNode: any, quality?: Partial<QualityPreset>, options?: {
+  context?: LightingContext;
+  config?: any;
+  /** Share one grade amount between several nodes (see createPostGrade). */
+  gradeAmount?: UniformNode<number> | null;
+  /** Share one custom LUT slot between several nodes (see createPostGrade). */
+  customLut?: PostCustomLut | null;
+}): {
+  node: any;
+  gradeAmount: UniformNode<number>;
+  setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
+  customLut: PostCustomLut;
+  /** Frees the identity LUT this call made (none when `customLut` was passed in). */
+  dispose(): void;
+};
+/** Grade uniforms to share between several createPostNode graphs. */
+export function createPostGrade(config?: any): {
+  gradeAmount: UniformNode<number>;
+  customLut: PostCustomLut;
+  setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
   dispose(): void;
 };
 
@@ -621,6 +664,20 @@ export interface DirectedLightingRig {
   removeActor(object: THREE.Object3D): void;
   /** @deprecated Renamed `addLevel`; warns once. */
   registerStatic(meshes: THREE.Object3D[]): void;
+  /** How post-processing works, as passed to `post`. */
+  readonly postMode: 'kit' | 'node' | 'none';
+  /** The kit's createPost result with post: 'kit' (replaced after a late sun switch), else null. */
+  readonly post: ReturnType<typeof createPost> | null;
+  /**
+   * post: 'node' only (throws otherwise). The kit's bloom, tone mapping, LUT and live grading, vignette and
+   * grain over `colorNode`, for your RenderPipeline's outputNode with `outputColorTransform = false`.
+   * May be called more than once; every graph shares the same grade uniforms.
+   */
+  outputNode(colorNode: any): any;
+  /** Installs a `.cube` LUT on the kit's grading (its post, or every outputNode graph); null reverts. Throws with post: 'none'. */
+  setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
+  /** post: 'kit' renders the frame; 'none' calls renderer.render(scene, camera); 'node' throws (render your pipeline). */
+  render(): void;
   [key: string]: any;
 }
 export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {
@@ -637,6 +694,14 @@ export function createDirectedLighting(renderer: THREE.WebGPURenderer, scene: TH
   sun?: 'drive' | 'add' | 'none';
   /** With sun: 'drive', multiplies each game AmbientLight and HemisphereLight intensity. Default 0.35. */
   fillScale?: number;
+  /**
+   * 'kit' (default): the kit renders the frame (rig.render()) and owns tone mapping and exposure.
+   * 'node': rig.outputNode(colour) for your own RenderPipeline; covers bloom, tone mapping, LUT and live grading,
+   * vignette and grain (AO, contact shadows, SSR, SSGI, TRAA, motion blur, volumetrics, DoF are 'kit'-only); the kit
+   * owns tone mapping and exposure. 'none': lighting only; renderer settings untouched, sun and sky scaled to the
+   * game's exposure; rig.render() calls renderer.render(scene, camera).
+   */
+  post?: 'kit' | 'node' | 'none';
   [key: string]: any;
 }): DirectedLightingRig;
 

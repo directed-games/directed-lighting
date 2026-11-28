@@ -70,6 +70,7 @@ export function createDaylight({
   bloomStrength = POST.bloom.strength,
   gradeNames = GRADE_NAMES,
   context: ctx = defaultContext,
+  exposureTarget = renderer,
 } = {}) {
   const D = configOverrides ? { ...DAY, ...configOverrides } : DAY;
   let tilt = tiltFor(sunToward);
@@ -87,7 +88,8 @@ export function createDaylight({
     : (query && query.has('day') ? +query.get('day') : D.minutes);
   let rate = fixed || !(minutes > 0) ? 0 : 24 / (minutes * 60);
 
-  const baseExposure = renderer.toneMappingExposure;
+  // Exposure goes to `exposureTarget` (the renderer unless the rig keeps a private one for post: 'none').
+  const baseExposure = exposureTarget.toneMappingExposure;
   const bakedSunBase = ctx.surface.sunVisible.value;
   let exposureGain = 1;
   let adaptation = 1;
@@ -101,7 +103,7 @@ export function createDaylight({
   let hourExposure = 1;
   // Always derived from the captured base, so calling this every frame never compounds.
   function applyExposure() {
-    renderer.toneMappingExposure = baseExposure * hourExposure * exposureGain * adaptation;
+    exposureTarget.toneMappingExposure = baseExposure * hourExposure * exposureGain * adaptation;
   }
 
   function apply() {
