@@ -23,11 +23,9 @@
         transition: opacity 0.35s ease, visibility 0.35s ease;
       }
       #dl-loader.done { opacity: 0; visibility: hidden; pointer-events: none; }
-      #dl-loader .badge {
-        width: 46px; height: 46px; border-radius: 12px;
-        background: linear-gradient(135deg, #f4b67c 0%, #d96b38 100%);
-        box-shadow: 0 0 36px rgba(233, 138, 92, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.45);
-        display: grid; place-items: center; color: #1a1014; font-weight: 800; font-size: 20px; letter-spacing: -0.04em;
+      #dl-loader .logo {
+        width: min(240px, 64vw); height: auto; display: block;
+        filter: drop-shadow(0 0 28px rgba(233, 138, 92, 0.28));
       }
       #dl-loader h1 {
         font: 700 22px/1.15 system-ui, -apple-system, sans-serif;
@@ -156,7 +154,7 @@
   </head>
   <body>
     <div id="dl-loader">
-      <div class="badge">DL</div>
+      <img class="logo" src="./directed-games-logo.png" alt="Directed Games" width="2172" height="724" />
       <h1>Directed Lighting</h1>
       <div class="sub">WebGPU · Volumetrics · Ray Tracing</div>
       <div class="bar"><div class="fill" id="dl-loader-fill"></div></div>
