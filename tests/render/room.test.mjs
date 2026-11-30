@@ -1,5 +1,6 @@
 // Measured render tests for The Room: the scene's lighting argument (contrast, the sky-light cut,
-// lamplight at night, mullion shadows on Low), not only the absence of console errors.
+// lamplight at night, mullion shadows on Low, bounce that follows the hour), not only the absence of
+// console errors.
 //
 // Run with `node --test tests/render/room.test.mjs`. Needs Google Chrome with WebGPU and the demo assets
 // (`npm run assets`). Region rectangles are [x0, y0, x1, y1] fractions of the 960x600 canvas, measured on
@@ -22,6 +23,15 @@ const R = {
   frame: [0, 0, 1, 1],
   deskTop: [0.78, 0.47, 0.9, 0.488],
   window: [0.14, 0.02, 0.31, 0.4],
+  // bounce, High: the east wall in shadow, left of the picture.
+  shadowWallFromBounce: [0.03, 0.15, 0.2, 0.75],
+  // CEILING_VIEW: the ceiling where the 16:30 bake puts the most bounce, over the sun patch (x 0.8..1.3,
+  // z -1.1..-1.5), and over the desk between the oil lamp and the desk lamp (x 0.3..1.3, z -2.6..-3.1).
+  ceilingOverPatch: [0.42, 0.32, 0.56, 0.4],
+  ceilingOverLamp: [0.37, 0.62, 0.53, 0.7],
+  // lamplight: the west wall right of the window, above the bust; at night lit only by the lamps. (The
+  // shadowed-wall region left of the window is black at night, about 1/255.)
+  nightWall: [0.33, 0.02, 0.48, 0.16],
 };
 
 // Test-only view for the mullion check: square on to the east wall, where the sun patch climbs it. From
@@ -32,12 +42,26 @@ const R = {
 const WALL_VIEW = { pos: [0.4, 0.8, -1.85], target: [2.5, 0.6, -1.85] };
 const PATCH_BAND = { from: [2.49, 0.44, -2.4], to: [2.49, 0.44, -1.35], across: [0, 0.08, 0] };
 
-// Thresholds the spec leaves open, each half the measured margin (headless Chrome, 2026-11-30).
-// Cut off / cut on, interior region: measured 12.47 on bounce and 6.36 on threshold; half of the
-// smaller margin over 1 is 2.68, so the threshold is 1 + 2.68.
-const SKY_CUT_MIN_RATIO = 3.68;
-// Mean linear luma of the lamplight frame: measured 0.0197.
-const LAMPLIGHT_FLOOR = 0.0098;
+// Test-only view for the ceiling, which no room camera shows: standing under the patch, looking up and
+// north toward the desk. `free` lifts OrbitControls' polar clamp, which would otherwise swing a camera
+// looking up to above the ceiling.
+const CEILING_VIEW = { pos: [1.1, 1.0, 0.6], target: [1.1, 3.4, -1.9], free: true };
+
+// Thresholds the spec leaves open, each half the measured margin (headless Chrome, 2026-11-30, with the
+// probe grid baked; the spec's fixed 4x contrast measured 5.81).
+// Cut off / cut on, interior region: measured 7.14 on bounce and 5.81 on threshold; half of the
+// smaller margin over 1 is 2.41, so the threshold is 1 + 2.41. (Before bounce: 12.47 and 6.36.)
+const SKY_CUT_MIN_RATIO = 3.41;
+// Mean linear luma of the lamplight frame: measured 0.0214 (0.0197 before bounce).
+const LAMPLIGHT_FLOOR = 0.0107;
+// With / without the probe grid: shadowed east wall on bounce at 16:30 measured 1.99; west wall at
+// night on lamplight measured 2.23.
+const BOUNCE_MIN_RATIO = 1.49;
+const NIGHT_BOUNCE_MIN_RATIO = 1.61;
+// Longest frame while the grid re-bakes and the reflection probe re-captures. Measured 16.8 ms, the same
+// as a steady frame at 60 Hz; before the capture had its own render context, two frames per re-bake
+// took about 117 ms (every material rebuilt). Three 60 Hz frames.
+const REBAKE_FRAME_LIMIT_MS = 50;
 
 before(startHarness);
 after(stopHarness);
@@ -50,6 +74,7 @@ async function view(key, query = 'quality=high') {
   const { page, problems } = await openPage('/', `scene=the-room&still=1&fsr=0&meter=0&${query}`);
   await page.evaluate((cam) => {
     const dl = window.__directedLighting;
+    if (cam.free) dl.controls.maxPolarAngle = Math.PI;
     dl.camera.position.set(...cam.pos);
     dl.controls.target.set(...cam.target);
     dl.controls.update();
@@ -57,6 +82,16 @@ async function view(key, query = 'quality=high') {
   }, typeof key === 'string' ? ROOM_CAMERAS[key] : key);
   await renderFrames(page, 60);
   return { page, problems };
+}
+
+/** Waits (up to `limit` frames) until the bounce has re-baked `bakes` times in all and is not baking. */
+async function settleBounce(page, bakes = 2, limit = 600) {
+  for (let frames = 0; frames < limit; frames += 10) {
+    const s = await page.evaluate(() => { const b = window.__directedLighting.bounce; return { bakes: b.bakes, baking: b.baking }; });
+    if (s.bakes >= bakes && !s.baking) return;
+    await renderFrames(page, 10);
+  }
+  assert.fail(`bounce did not finish ${bakes} bakes within ${limit} frames`);
 }
 
 /**
@@ -177,6 +212,100 @@ test('mullions on low: luminance across the sun patch alternates lit and shadowe
     console.log(`# mullions: ${transitions} transitions, median ${median.toFixed(0)}, luma ${lo.toFixed(0)}..${hi.toFixed(0)}: ${luma.map((v) => v.toFixed(0)).join(' ')}`);
     // Both ends are lit, so each bar shadow is two transitions: two bars, at least four.
     assert.ok(transitions >= 4, `only ${transitions} lit/shadow transitions`);
+  } finally {
+    await page.close();
+  }
+});
+
+test('bounce: the shadowed wall is brighter with the probe grid than without, on bounce at high', async () => {
+  const lumaOf = async (query) => {
+    const { page, problems } = await view('bounce', query);
+    try {
+      assert.deepEqual(problems(), []);
+      return await regionLinearLuma(page, R.shadowWallFromBounce);
+    } finally {
+      await page.close();
+    }
+  };
+  const withBounce = await lumaOf('quality=high');
+  const withoutBounce = await lumaOf('quality=high&bounce=0');
+  console.log(`# bounce: with ${withBounce.toFixed(4)}, without ${withoutBounce.toFixed(4)}, ratio ${(withBounce / withoutBounce).toFixed(2)}`);
+  assert.ok(withBounce > withoutBounce * BOUNCE_MIN_RATIO, `with ${withBounce}, without ${withoutBounce}`);
+});
+
+test('bounce follows the hour', async () => {
+  const { page, problems } = await view(CEILING_VIEW);
+  const read = async () => [await regionLinearLuma(page, R.ceilingOverPatch), await regionLinearLuma(page, R.ceilingOverLamp)];
+  try {
+    // Guard: with re-baking held off, the afternoon grid at 21:30 still lights the ceiling over the patch
+    // more than over the desk, so these regions tell a stale grid from a re-baked one.
+    await page.evaluate(() => {
+      const { bounce, daylight } = window.__directedLighting;
+      bounce.held = bounce.update;
+      bounce.update = () => {};
+      daylight.setHour(21.5);
+    });
+    await renderFrames(page, 30);
+    const [stalePatch, staleLamp] = await read();
+    await page.evaluate(() => { const { bounce } = window.__directedLighting; bounce.update = bounce.held; });
+    await settleBounce(page);
+    await renderFrames(page, 30);
+    const [patch, lamp] = await read();
+    console.log(`# ceiling at 21:30 over patch / over desk: stale grid ${stalePatch.toFixed(4)} / ${staleLamp.toFixed(4)}, re-baked ${patch.toFixed(4)} / ${lamp.toFixed(4)}`);
+    assert.deepEqual(problems(), []);
+    assert.ok(stalePatch > staleLamp, `guard: a stale grid ${stalePatch} / ${staleLamp} does not light the patch more`);
+    assert.ok(patch < lamp, `ceiling over the patch ${patch} is not darker than over the lamp ${lamp}`);
+  } finally {
+    await page.close();
+  }
+});
+
+test('lamp bounce is present at night', async () => {
+  const lumaOf = async (query, bounce) => {
+    const { page } = await view('lamplight', query);
+    try {
+      if (bounce) await settleBounce(page);
+      await renderFrames(page, 30);
+      return await regionLinearLuma(page, R.nightWall);
+    } finally {
+      await page.close();
+    }
+  };
+  const withBounce = await lumaOf('quality=high', true);
+  const withoutBounce = await lumaOf('quality=high&bounce=0', false);
+  console.log(`# night bounce: with ${withBounce.toFixed(4)}, without ${withoutBounce.toFixed(4)}, ratio ${(withBounce / withoutBounce).toFixed(2)}`);
+  assert.ok(withBounce > withoutBounce * NIGHT_BOUNCE_MIN_RATIO, `with ${withBounce}, without ${withoutBounce}`);
+});
+
+test('re-baking does not hitch', async () => {
+  const { page, problems } = await view('shaft');
+  try {
+    const { steady, rebake, bakes } = await page.evaluate(() => new Promise((done) => {
+      const dl = window.__directedLighting;
+      const intervals = [];
+      let last = performance.now();
+      let phase = 'steady';
+      const steadyIntervals = [];
+      let n = 0, after = 0;
+      const tick = (now) => {
+        (phase === 'steady' ? steadyIntervals : intervals).push(now - last);
+        last = now;
+        n++;
+        if (phase === 'steady' && n === 30) { phase = 'rebake'; dl.daylight.setHour(21.5); }
+        if (phase === 'rebake' && dl.bounce.bakes >= 2 && !dl.bounce.baking && ++after > 10) {
+          done({ steady: Math.max(...steadyIntervals), rebake: intervals, bakes: dl.bounce.bakes });
+          return;
+        }
+        if (n > 900) { done({ steady: Math.max(...steadyIntervals), rebake: intervals, bakes: dl.bounce.bakes }); return; }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }));
+    const worst = Math.max(...rebake);
+    console.log(`# re-bake: ${bakes} bakes, worst frame ${worst.toFixed(1)} ms over ${rebake.length} frames (steady worst ${steady.toFixed(1)} ms): ${rebake.map((v) => v.toFixed(0)).join(' ')}`);
+    assert.equal(bakes, 2);
+    assert.deepEqual(problems(), []);
+    assert.ok(worst < REBAKE_FRAME_LIMIT_MS, `a frame took ${worst.toFixed(1)} ms during the re-bake`);
   } finally {
     await page.close();
   }

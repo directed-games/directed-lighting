@@ -688,6 +688,12 @@ describe('multi-scene demo showcase registry', () => {
       expect(built.depthMeshes.length).toBeGreaterThan(0);
       expect(volumetricScene.children.length).toBeGreaterThan(0);
       expect(typeof built.update).toBe('function');
+      if (sc.id === 'the-room') {
+        expect(built.probeGrid && built.probeGrid.isLightProbeGrid).toBe(true);
+        expect(built.probeGrid.parent).toBe(scene);
+        expect(built.reflectionProbes.length).toBe(1);
+        expect(typeof built.bakeHidden).toBe('function');
+      }
       if (sc.id === 'field-glb') {
         expect(typeof built.loadGLBFile).toBe('function');
         expect(typeof built.clearGLB).toBe('function');

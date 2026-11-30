@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { QUALITY_PRESETS, SETTINGS, optionId, withSettings } from '../src/quality.js';
 import { SCENES } from '../demo/scenes/index.js';
 import { resolveSceneOptions } from '../demo/host/sceneOptions.js';
 import { assetPaths, createAssetLoader, AssetMissingError } from '../demo/assets.js';
+import { createBounceScheduler } from '../demo/host/bounce.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../demo/assets.manifest.json', import.meta.url), 'utf8'));
 
@@ -65,5 +66,63 @@ describe('demo scene options', () => {
   it('turns the meter off with ?meter=0 and on with defaults for true', () => {
     expect(resolveSceneOptions({ exposureMeter: true }, QUALITY_PRESETS.high, q('')).exposureMeter).toEqual({ enabled: true });
     expect(resolveSceneOptions({ exposureMeter: { maxGain: 3 } }, QUALITY_PRESETS.high, q('meter=0')).exposureMeter).toBeNull();
+  });
+});
+
+describe('bounce re-bake scheduler', () => {
+  const fakeBake = (steps) => {
+    let left = 0;
+    return {
+      reset: vi.fn(() => { left = steps; }),
+      step: vi.fn(() => { left -= 1; return true; }),
+      get done() { return left <= 0; },
+    };
+  };
+  const make = () => {
+    const bake = fakeBake(3);
+    const capture = vi.fn();
+    return { s: createBounceScheduler({ bake, capture }), bake, capture };
+  };
+  /** Calls `s.update(0.1, hourAt(i))` for each 0.1 s step of `seconds`. */
+  const run = (s, seconds, hourAt) => {
+    for (let i = 0; i < Math.round(seconds / 0.1); i++) s.update(0.1, hourAt(i));
+  };
+
+  it('force bakes and captures synchronously', () => {
+    const { s, capture } = make();
+    s.force(16.5);
+    expect([s.bakes, s.baking, s.bakedHour]).toEqual([1, false, 16.5]);
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+  it('does nothing while the hour stays within the threshold', () => {
+    const { s } = make(); s.force(16.5);
+    run(s, 10, () => 16.6);
+    expect(s.bakes).toBe(1);
+  });
+  it('re-bakes once the hour has moved and settled', () => {
+    const { s, capture } = make(); s.force(16.5);
+    run(s, 0.3, () => 21.5);
+    expect(s.baking).toBe(false); // not settled for 0.4 s yet
+    run(s, 1, () => 21.5);
+    expect([s.bakes, s.bakedHour, s.baking]).toEqual([2, 21.5, false]);
+    expect(capture).toHaveBeenCalledTimes(2);
+  });
+  it('never restarts a bake in progress', () => {
+    const { s, bake } = make(); s.force(16.5); bake.reset.mockClear();
+    run(s, 0.5, () => 21.5); // settled, bake started
+    expect(s.baking).toBe(true);
+    s.update(0.1, 3); s.update(0.1, 9); // hour jumps mid-bake
+    expect(bake.reset).toHaveBeenCalledTimes(1);
+  });
+  it('rate-limits while the hour keeps changing', () => {
+    const { s } = make(); s.force(0);
+    run(s, 10, (i) => (i * 0.05) % 24); // never settles
+    expect(s.bakes - 1).toBeGreaterThanOrEqual(2);
+    expect(s.bakes - 1).toBeLessThanOrEqual(5); // 10 s / minInterval 2 s
+  });
+  it('treats 23.9 and 0.1 as 0.2 apart', () => {
+    const { s } = make(); s.force(23.9);
+    run(s, 10, () => 0.1);
+    expect(s.bakes).toBe(1);
   });
 });

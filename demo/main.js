@@ -44,10 +44,13 @@ import {
   createControls,
   createFroxelVolumetricFog,
   setWind,
+  createProbeManager,
+  createReflectionProbeManager,
 } from '../src/index.js';
 import { SCENES, resolveScene } from './scenes/index.js';
 import { createAssetLoader } from './assets.js';
 import { resolveSceneOptions } from './host/sceneOptions.js';
+import { createBounceScheduler } from './host/bounce.js';
 import assetManifest from './assets.manifest.json';
 
 const query = new URLSearchParams(location.search);
@@ -236,6 +239,46 @@ async function start() {
     ...opts.daylight,
   });
   const weather = createWeather({ sky, query, hold: activeScene.defaultWeather || 'haze' });
+
+  // Bounce that follows the hour, for a scene that returns a `probeGrid` (`?bounce=0` skips it; the grid
+  // stays in the scene unbaked, so the shaders are the same either way). The grid is baked at the current
+  // hour and re-baked when the hour moves; each finished bake re-captures the reflection probes and
+  // rebinds them to their objects.
+  const bounce = built.probeGrid && query.get('bounce') !== '0' ? createSceneBounce() : null;
+  function createSceneBounce() {
+    const grid = built.probeGrid;
+    const hidden = () => (built.bakeHidden ? built.bakeHidden() : []);
+    const probes = createProbeManager({ grids: [grid], renderer, scene, sky, getHidden: hidden, context: ctx });
+    const reflections = built.reflectionProbes || [];
+    const reflectionManager = createReflectionProbeManager({ probes: reflections.map((r) => r.probe) });
+    // three.js r187 keys render objects by the target's attachment layout. A reflection probe's cube
+    // target (one RGBA half-float texture with depth) matches the grid bake's face target, but the bake
+    // renders through an ArrayCamera and the capture through six cameras, and the camera count is part
+    // of each render object's cache key: every switch between them rebuilt every material (about 100 ms,
+    // twice per re-bake). A stencil buffer, set before the first capture, gives the capture its own.
+    for (const { probe } of reflections) probe.renderTarget.stencilBuffer = true;
+    // The grid is in the room's own light set, so a bake would also capture its previous contents: the
+    // last hour's bounce would leak into the new one. It contributes nothing while it bakes.
+    const bake = {
+      reset: () => probes.reset(),
+      step(n) {
+        const level = grid.intensity;
+        grid.intensity = 0;
+        try { return probes.step(n); } finally { grid.intensity = level; }
+      },
+      get done() { return probes.done; },
+    };
+    const capture = () => {
+      reflectionManager.captureAll(renderer, scene, { hidden: hidden() });
+      for (const { objects } of reflections) for (const o of objects) reflectionManager.bindObject(o, { fallbackEnv: env });
+    };
+    return createBounceScheduler({ bake, capture });
+  }
+  if (bounce) {
+    setLoader(80, 'Baking bounce…');
+    sky.follow(controls.target);
+    bounce.force(daylight.hour);
+  }
   const warmup = createWarmup(scene, { frames: 3 });
 
   const urlLook = decodeLookFromParam(query.get('look'));
@@ -603,7 +646,7 @@ async function start() {
     sceneId: activeScene.id,
     sceneApi: built.api || null,
     ctx, renderer, scene, camera, controls, sky, daylight, weather, post, mirror, autoExposure, autoScaler, debugViews,
-    storm, flashlight, tour, sunScrubber, warmup, ui, audit,
+    storm, flashlight, tour, sunScrubber, warmup, ui, audit, bounce,
     inspectMaterials: (opts) => inspectMaterials(scene, opts),
     applyLook: (p) => { const r = applyLookPreset(p, { daylight, weather, sky, post, context: ctx }); ui.syncAllLiveUI(); return r; },
     exportLook: (name) => serializeLook({ name, daylight, weather, sky, post, context: ctx }),
@@ -643,6 +686,8 @@ async function start() {
     flashlight.update(camera, dt);
     sky.follow(controls.target);
     if (raytracer) raytracer.update(sky.sunDir);
+    // Wall-clock seconds, so a re-bake also runs under ?still=1.
+    if (bounce && !traced) bounce.update(frameMs / 1000, daylight.hour);
 
     const zoneSample = built.volumes ? built.volumes.sample(camera.position) : { exposure: 1, active: [] };
     activeZoneName = zoneSample.active.length ? zoneSample.active[zoneSample.active.length - 1].id : null;

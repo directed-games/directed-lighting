@@ -7,7 +7,7 @@
 // surfaces and props are Poly Haven CC0 assets fetched by `npm run assets`. Without an asset loader
 // (unit tests in Node) the shell is built with flat colours, no props, and `ready` is already resolved.
 import * as THREE from 'three/webgpu';
-import { lights, positionWorld, normalWorld, texture, normalMap, select, vec4 } from 'three/tsl';
+import { lights, positionWorld, normalWorld, texture, normalMap, select, vec4, uniform } from 'three/tsl';
 import {
   DAY,
   SUN_SHADOW,
@@ -20,6 +20,8 @@ import {
   createSubsurfaceMaterial,
   createGlassMaterial,
   prepareGLTF,
+  createProbeGrid,
+  createReflectionProbe,
 } from '../../src/index.js';
 import { ROOM, ROOM_CAMERAS, ROOM_KEY_OVERRIDES, SKY_CUT } from './theRoomLayout.js';
 
@@ -100,7 +102,20 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   const flame = { at: new THREE.Vector3(...ROOM.oilFlame.at), colour: new THREE.Color('#ffa24e'), strength: 1.6, reach: 5 };
   const lamps = createLampPoolController({ pools, sources: { dynamic: [flame] }, context: ctx });
 
-  const roomLights = lights([sky.sun, deskLamp.light, ...pools.dynamic, ...extraLights]);
+  // --- Bounce ---------------------------------------------------------------------------------------
+  // The only fill. The host bakes the grid and re-bakes it when the hour moves (demo/host/bounce.js), so
+  // it holds the current hour's light and carries its own white tint: it is not passed to
+  // createDaylight, whose hourly tint is meant for a grid baked once.
+  const probeGrid = createProbeGrid({ size: [4.6, 3.0, 6.6], resolution: [6, 4, 8], center: [0, 1.7, 0], context: ctx });
+  probeGrid.userData.probeTint = uniform(new THREE.Color(1, 1, 1));
+  scene.add(probeGrid);
+  // Brass and the oil lamp reflect the room through a local probe captured after each bake.
+  const reflectionProbe = createReflectionProbe({
+    id: 'room', position: [0, 1.6, 0], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 128, near: 0.05, far: 60, pmrem: true,
+  });
+  const reflective = [];
+
+  const roomLights = lights([sky.sun, deskLamp.light, ...pools.dynamic, ...extraLights, probeGrid]);
   const lightSets = { still: roomLights, dynamic: roomLights, far: roomLights };
 
   // --- Surfaces ---------------------------------------------------------------------------------
@@ -242,9 +257,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     const onDesk = (p) => ({ ...p, at: [p.at[0], deskTop, p.at[2]] });
     place(models.metal_office_desk, P.desk);
     place(models.desk_lamp_arm_01, onDesk(P.deskLamp));
-    place(models.vintage_oil_lamp, onDesk(P.oilLamp));
-    place(models.brass_vase_01, onDesk(P.vase));
-    place(models.brass_goblets, onDesk(P.goblets));
+    place(models.vintage_oil_lamp, onDesk(P.oilLamp), { reflective: true });
+    place(models.brass_vase_01, onDesk(P.vase), { reflective: true });
+    place(models.brass_goblets, onDesk(P.goblets), { reflective: true });
     place(models.book_encyclopedia_set_01, onDesk(P.deskBooks));
     for (const shelf of P.shelfBooks) place(models.book_encyclopedia_set_01.clone(), shelf);
     place(models.marble_bust_01, { at: [S.at[0], S.size[1], S.at[2]], rotY: P.bust.rotY });
@@ -281,8 +296,8 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         env,
         lightSets,
       });
-      o.material.envMapIntensity = SKY_CUT;
-      interiorMaterials.add(o.material);
+      // Reflective: keeps full environment intensity, bound to the room's reflection probe by the host.
+      o.material.envMapIntensity = 1;
     });
   }
 
@@ -302,8 +317,12 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     m.needsUpdate = true;
   }
 
-  /** Adds a loaded prop at `at` turned by `rotY`, prepares it for the kit and registers its meshes. */
-  function place(model, { at, rotY = 0 }) {
+  /**
+   * Adds a loaded prop at `at` turned by `rotY`, prepares it for the kit and registers its meshes. A
+   * `reflective` prop keeps full environment intensity (the host binds the room's reflection probe to it)
+   * and is left out of the sky cut.
+   */
+  function place(model, { at, rotY = 0 }, { reflective: shiny = false } = {}) {
     model.position.set(...at);
     model.rotation.y = rotY;
     scene.add(model);
@@ -313,10 +332,11 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
       for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
         if (!m) continue;
         if (m.isNodeMaterial && !m.lightsNode) m.lightsNode = roomLights;
-        m.envMapIntensity = SKY_CUT;
-        interiorMaterials.add(m);
+        m.envMapIntensity = shiny ? 1 : SKY_CUT;
+        if (!shiny) interiorMaterials.add(m);
       }
     });
+    if (shiny) reflective.push(model);
     stillMeshes.push(...prep.staticMeshes);
     depthMeshes.push(...prep.staticMeshes);
     glowingMeshes.push(...prep.glowingMeshes);
@@ -332,6 +352,11 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     volumetricVolumes: [dust],
     volumes,
     ready,
+    probeGrid,
+    reflectionProbes: [{ probe: reflectionProbe, objects: reflective }],
+    // The reflective props are hidden while the grid bakes and the probe captures, so they do not
+    // reflect themselves with the previous capture.
+    bakeHidden: () => reflective,
     api: {
       /** Cut (true) or restore (false) image-based sky light on every interior surface. */
       setSkyCut(on) {
