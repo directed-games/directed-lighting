@@ -82,8 +82,11 @@ Released under the [MIT License](LICENSE): free to use, change, and ship in comm
 ```sh
 npm install
 npm test                                    # unit tests (vitest, no GPU)
-npm run dev                                 # 5-scene interactive WebGPU demo on http://127.0.0.1:8785/
+npm run assets                              # fetch the demo's Poly Haven assets (dev, build:demo, test:render run it)
+npm run dev                                 # 5-scene interactive WebGPU demo (The Room first) on http://127.0.0.1:8785/
 npm run build:demo                          # production demo bundle
 npx directed-lighting themes                # list built-in Look Themes
 npx directed-lighting validate my-look.json # validate a Look Preset JSON file
 ```
+
+**Demo assets.** The demo's first scene, The Room, uses CC0 models and textures from [Poly Haven](https://polyhaven.com) (credited although CC0 does not require it). They are not in the repository or the npm package: `npm run assets` downloads the files pinned in `demo/assets.manifest.json` (checked by size and MD5) into the gitignored `demo/public/assets/`, and does nothing when they are already there. The list, with sources, is in [demo/ASSETS.md](demo/ASSETS.md).

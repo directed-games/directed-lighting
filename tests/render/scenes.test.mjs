@@ -15,7 +15,7 @@ const FRAMES = 45;
 // screen-space passes, which add G-buffer attachments to the scene pass.
 const CASES = [
   ['fog-monolith', 'high'],
-  ['cathedral', 'high'],
+  ['the-room', 'high'],
   ['neon-alley', 'high'],
   ['gallery', 'high'],
   ['field-glb', 'high'],
@@ -34,7 +34,7 @@ const CASES = [
   ['gallery', 'high', 'debug=pbr-validator'],
   ['gallery', 'high', 'tone=neutral'],
   ['fog-monolith', 'ultra'],
-  ['cathedral', 'high', 'g.godrays=shadow-map-raymarched&g.cascades=one-map'],
+  ['the-room', 'high', 'g.godrays=shadow-map-raymarched'],
 ];
 
 before(startHarness);

@@ -601,6 +601,7 @@ async function start() {
   const audit = createAudit({ renderer, scene, camera, quality, name: presetName, settingsChanged: changed, upscale, post, daylight, weather, sky, backend, limits, context: ctx });
   window.__directedLighting = {
     sceneId: activeScene.id,
+    sceneApi: built.api || null,
     ctx, renderer, scene, camera, controls, sky, daylight, weather, post, mirror, autoExposure, autoScaler, debugViews,
     storm, flashlight, tour, sunScrubber, warmup, ui, audit,
     inspectMaterials: (opts) => inspectMaterials(scene, opts),

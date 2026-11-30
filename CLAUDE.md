@@ -14,6 +14,7 @@ npx vitest run -t "builds a 3D grading"   # single unit test by name substring
 npx vitest                                # watch mode
 npm run test:render                       # render tests in headless Chrome + WebGPU: every demo scene, plus the drop-in page
 node --test --test-name-pattern="fog-monolith" tests/render/   # single render case
+npm run assets                            # fetch the demo's pinned Poly Haven assets into demo/public/assets/ (no-op when complete)
 npm run dev                               # demo at http://127.0.0.1:8785/ (Vite root is demo/)
 npm run build:demo                        # demo -> dist-demo/ (gitignored)
 ```
@@ -28,7 +29,7 @@ Shader compile failures and WebGPU validation errors only show up in `npm run te
 
 Two tests act as structural guards:
 - *self-containment* scans every `.js`/`.html` under the repo (except `node_modules`, `dist-demo`) and fails on any relative import that resolves outside the package root.
-- *demo showcase registry* builds and ticks every scene in `demo/scenes/index.js` against a fake `sky`, and hard-codes `SCENES.length === 5`, the first scene id (`fog-monolith`), at least 4 cameras per scene, and non-empty `depthMeshes` and `volumetricScene`.
+- *demo showcase registry* builds and ticks every scene in `demo/scenes/index.js` against a fake `sky`, and hard-codes `SCENES.length === 5`, the first scene id (`the-room`), at least 4 cameras per scene, and non-empty `depthMeshes` and `volumetricScene`.
 
 ### Checking visuals in the demo
 
@@ -117,8 +118,12 @@ The peer dependency is pinned to `0.187.x` because several pieces reach into pri
 
 ### Demo scenes (`demo/scenes/`)
 
-Each scene module exports a `*_META` object (`id`, `name`, `tagline`, `defaultHour`, `defaultWeather`, `cameras`) and a `build({ scene, volumetricScene, sky, env, quality, ctx })` function, registered in `demo/scenes/index.js`. `build` returns the contract `main.js` consumes: `stillMeshes`, `depthMeshes`, `glowingMeshes`, `mirrorMoving`, `mirrorLamps`, `mirrorSpots`, `mirrorPlane`, `volumes`, `onAreaLightToggle`, `onSpotLightToggle`, and `update(t, dt, camera, contactGroup)`.
+Each scene module exports a `*_META` object (`id`, `name`, `tagline`, `defaultHour`, `defaultWeather`, `cameras`) and a `build({ scene, volumetricScene, sky, env, quality, ctx, extraLights, assets })` function, registered in `demo/scenes/index.js`. `build` returns the contract `main.js` consumes: `stillMeshes`, `depthMeshes`, `glowingMeshes`, `mirrorMoving`, `mirrorLamps`, `mirrorSpots`, `mirrorPlane`, `volumes`, `onAreaLightToggle`, `onSpotLightToggle`, and `update(t, dt, camera, contactGroup)`.
 
-All demo textures and geometry are procedural (`demo/textures.js`, `demo/tree.js`); there are no asset files.
+Optional fields, all opt-in so the other scenes are unchanged (`demo/host/sceneOptions.js` resolves the META ones):
+- META `quality` (merged under the URL's `?g.` settings), `sky` (spread into `createSky`'s options: `atmosphere`, `shadowConfig`), `daylight` (spread into `createDaylight`: `config`, `sunToward`), `tourSweep: false` (no hour sweep in the tour).
+- `build` result `ready`: a promise the host awaits before `mergeStillShadows` / `mergeStillDepth`; it resolves once the scene's assets are loaded and their meshes pushed onto `stillMeshes` / `depthMeshes`, and rejects (with `AssetMissingError`) on any load failure, which the status line shows. `api`: scene-specific controls, published as `window.__directedLighting.sceneApi` (The Room: `setSkyCut(on)`).
+
+Demo assets: `the-room` (`theRoom.js`, numbers in `theRoomLayout.js`) uses Poly Haven CC0 models and textures, pinned with URL, size and MD5 in `demo/assets.manifest.json` and fetched by `npm run assets` (`tools/assets/fetch.mjs`) into the gitignored `demo/public/assets/`; `demo/assets.js` loads them by id and `demo/ASSETS.md` lists them. No asset file is committed. `build()` takes the loader as `assets`; without it (unit tests in Node) The Room builds its shell in flat colours with no props. The other scenes are procedural (`demo/textures.js`, `demo/tree.js`). `tests/render/room.test.mjs` measures The Room's lighting (contrast, sky-light cut, lamplight, mullions on Low) on regions read from `ROOM_CAMERAS`.
 
 `courtyard.js` and `observatory.js` exist but are not registered in `index.js` and are not referenced anywhere else.

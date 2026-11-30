@@ -89,7 +89,7 @@ import {
   createStarfield,
 } from '../src/index.js';
 
-import { SCENES, resolveScene } from '../demo/scenes/index.js';
+import { SCENES, SCENE_MAP, resolveScene } from '../demo/scenes/index.js';
 import { configureDemoTextures, makeProceduralPBR } from '../demo/textures.js';
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -667,7 +667,9 @@ describe('multi-scene demo showcase registry', () => {
     expect(SCENES.length).toBe(5);
     expect(SCENES.map((s) => s.id)).not.toContain('oasis');
     expect(SCENES.map((s) => s.id)).toContain('field-glb');
-    expect(resolveScene('unknown').id).toBe('fog-monolith');
+    expect(SCENES.map((s) => s.id)).not.toContain('cathedral');
+    expect(resolveScene('unknown').id).toBe('the-room');
+    expect(Object.keys(SCENE_MAP['the-room'].cameras)).toEqual(['threshold', 'shaft', 'desk', 'bounce', 'lamplight']);
     const dummyEnv = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
     const contactGroup = { begin() {}, add() {} };

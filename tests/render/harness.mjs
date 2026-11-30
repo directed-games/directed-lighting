@@ -138,3 +138,15 @@ export function meanAbsDiff(a, b) {
   for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
   return sum / a.length;
 }
+
+/** Linear-light value (0–1) of one display-encoded 0–255 luma value (sRGB decode). */
+export function linearLuma(v255) {
+  const c = v255 / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+/** Mean of the per-pixel linearised luma (0–1) of `rect` ([x0, y0, x1, y1] as fractions of the canvas). */
+export async function regionLinearLuma(page, rect) {
+  const luma = await readLuma(page, rect);
+  return luma.reduce((a, v) => a + linearLuma(v), 0) / luma.length;
+}
