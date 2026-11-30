@@ -544,6 +544,11 @@ export function createControls({
   sharp.addEventListener('input', () => { post.sharpness.value = 2 - +sharp.value; });
   fxRows.push(sharpRow);
 
+  if (post.vxgiIntensity) {
+    const [vxRow, vxSlider] = slider('Voxel GI bounce', { min: 0, max: 2, step: 0.05, value: post.vxgiIntensity.value, show: (v) => `${v.toFixed(2)}` });
+    vxSlider.addEventListener('input', () => { post.vxgiIntensity.value = +vxSlider.value; });
+    fxRows.push(vxRow);
+  }
   if (post.godrays && post.godrays.strength) {
     const [grRow, grSlider] = slider('God rays strength', { min: 0, max: 2, step: 0.05, value: post.godrays.strength.value, show: (v) => `${v.toFixed(2)}` });
     grSlider.addEventListener('input', () => { post.godrays.strength.value = +grSlider.value; });
@@ -623,7 +628,7 @@ export function createControls({
   reset.addEventListener('click', () => {
     const q = new URLSearchParams(location.search);
     for (const k of [...q.keys()]) {
-      if (['quality', 'fsr', 'scale', 'tone', 'res', 'sharp', 'rcas', 'pt', 'ao', 'reflect', 'look'].includes(k) || k.startsWith('g.')) q.delete(k);
+      if (['quality', 'fsr', 'scale', 'tone', 'res', 'sharp', 'rcas', 'pt', 'ao', 'reflect', 'look', 'vxgi'].includes(k) || k.startsWith('g.')) q.delete(k);
     }
     location.search = q.toString();
   });

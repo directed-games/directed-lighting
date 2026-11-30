@@ -33,7 +33,7 @@ Two tests act as structural guards:
 ### Checking visuals in the demo
 
 - `?still=1` freezes the TSL `time` node for repeatable captures; `?scene=<id>`, `?time=<hour>`, `?weather=<name>`, `?quality=low|medium|high|ultra`, `?pt` (path tracer) select state.
-- `?g.<key>=<optionId>` overrides one row of the `SETTINGS` table, where `optionId` is the slugged option label (`?g.ssgi=half-resolution`). Also `?scale=`, `?fsr=0`, `?rcas=1`, `?sharp=`, `?tone=`, `?res=`, `?day=<minutes per cycle>`.
+- `?g.<key>=<optionId>` overrides one row of the `SETTINGS` table, where `optionId` is the slugged option label (`?g.ssgi=half-resolution`). Also `?scale=`, `?fsr=0`, `?rcas=1`, `?sharp=`, `?tone=`, `?res=`, `?day=<minutes per cycle>`, `?vxgi=<bounce strength>` (live, with VXGI on; same value as `post.vxgiIntensity`).
 - `window.__directedLighting` exposes `ctx`, `renderer`, `scene`, `sky`, `daylight`, `weather`, `post`, `mirror`, `ui`, and `audit()`, which returns a JSON snapshot of renderer, lights, shadow, post, and last-frame draw-call state.
 
 ## Architecture
@@ -67,7 +67,7 @@ When adding a function that reads or writes shared state, accept `{ context: ctx
 
 `QUALITY_PRESETS` (`src/quality.js`) is the single feature-gating input. `withSettings(preset, query)` applies `?g.*` overrides and returns `{ quality, changed }`; that `quality` object is then passed to `createSky`, `createPost`, `createReflection`, `createDust`, and the material factories. Feature values are `false` or a config object (`ao: { scale, samples, ... }`), so code tests truthiness then reads fields. `SETTINGS` is the declarative table behind both the URL overrides and the F2 panel in `controls.js`; a new toggle needs a preset value in each preset and a `SETTINGS` row.
 
-Pipeline-shape settings are applied by rewriting the URL and reloading. Only uniform-backed values (grading, exposure, bloom gain, sharpness, hour, weather, wind) change live.
+Pipeline-shape settings are applied by rewriting the URL and reloading. Only uniform-backed values (grading, exposure, bloom gain, sharpness, VXGI bounce strength, hour, weather, wind) change live.
 
 ### Frame composition (`demo/main.js` is the reference wiring)
 

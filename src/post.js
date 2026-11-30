@@ -733,6 +733,8 @@ export function createPost(renderer, scene, camera, quality = {}, {
     chromaticAberration: caStrength,
     ssgi: ssgiPass,
     vxgi: vxgiPass,
+    /** Live strength of the VXGI bounce (starts at `quality.vxgi.intensity`, default 1), or null when VXGI is off. */
+    vxgiIntensity: vxgiPass ? vxgiPass.giIntensity : null,
     ssr: ssrPass,
     get raytracing() { return tracer; },
     /** The AO and sun-shadow terms multiplied into the scene pass: GTAO then ray-traced; contact then ray-traced. */

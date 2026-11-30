@@ -196,6 +196,10 @@ async function start() {
     context: ctx,
   });
   if (query.get('overlay')) post.setOverlay(query.get('overlay'));
+  // `?vxgi=<n>` sets the live Voxel GI bounce strength (the F2 slider shows the same value).
+  if (post.vxgiIntensity && query.has('vxgi') && Number.isFinite(+query.get('vxgi'))) {
+    post.vxgiIntensity.value = Math.min(4, Math.max(0, +query.get('vxgi')));
+  }
 
   const contact = createContactShadows(scene);
   contact.mesh.userData.trace = false;

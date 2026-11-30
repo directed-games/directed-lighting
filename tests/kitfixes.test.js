@@ -106,6 +106,30 @@ describe('VXGI composite', () => {
   });
 });
 
+describe('VXGI bounce intensity', () => {
+  const make = (quality, extra = {}) => createPost(makeStubRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(50, 1, 0.1, 500), quality, extra);
+  const vx = () => withSettings(QUALITY_PRESETS.high, new URLSearchParams('g.vxgi=64-voxels')).quality;
+
+  it('is a live uniform on the post controller, starting at the preset value', () => {
+    const post = make(vx());
+    expect(post.vxgiIntensity.value).toBe(1);
+    expect(post.vxgiIntensity).toBe(post.vxgi.giIntensity);
+    post.vxgiIntensity.value = 0.5;
+    expect(post.vxgi.giIntensity.value).toBe(0.5);
+    post.dispose();
+  });
+  it('starts at the intensity the quality object asks for', () => {
+    const post = make({ ...vx(), vxgi: { resolution: 64, coneCount: 3, intensity: 0.6 } });
+    expect(post.vxgiIntensity.value).toBe(0.6);
+    post.dispose();
+  });
+  it('is null when VXGI is off', () => {
+    const post = make(QUALITY_PRESETS.high);
+    expect(post.vxgiIntensity).toBeNull();
+    post.dispose();
+  });
+});
+
 describe('stackTextures', () => {
   const tex = (size, fill, colorSpace = THREE.NoColorSpace) => {
     const t = new THREE.DataTexture(new Uint8Array(size * size * 4).fill(fill), size, size);

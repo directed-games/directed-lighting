@@ -606,6 +606,8 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   chromaticAberration: UniformNode<number> | null;
   ssgi: any;
   vxgi: any;
+  /** Live strength of the VXGI bounce (starts at `quality.vxgi.intensity`, default 1); null when VXGI is off. */
+  vxgiIntensity: UniformNode<number> | null;
   ssr: any;
   /** The ray tracer whose terms are in the scene pass, or null. */
   readonly raytracing: any | null;
