@@ -11,7 +11,7 @@ import {
   Fn, If, Loop, pass, uniform, uniformArray, vec2, vec3, vec4, ivec3, uvec3, float, int, uint,
   screenUV, screenCoordinate, smoothstep, step, fract, exp, log, max, min, abs, dot, pow, mix, normalize, clamp,
   positionLocal, positionWorld, normalWorld, cameraPosition, time, texture3D, texture3DLoad, textureStore,
-  instanceIndex, perspectiveDepthToViewZ, interleavedGradientNoise,
+  instanceIndex, perspectiveDepthToViewZ, interleavedGradientNoise, rtt, textureSize,
 } from 'three/tsl';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { depthAwareBlur } from 'three/addons/tsl/display/depthAwareBlur.js';
@@ -30,6 +30,8 @@ export const VOLUMETRICS = {
     resolutionScale: 0.5,
     edgeRadius: 2,
     edgeStrength: 2,
+    blurSharpness: 2,
+    blurRadius: 1,
     strength: 0.65,
     radialSamples: 20,
     radialDecay: 0.94,
@@ -156,13 +158,21 @@ export function createGodraysEffect({
   gr.distanceAttenuation.value = C.distanceAttenuation;
   gr.resolutionScale = C.resolutionScale * resolutionScale;
 
-  const blurred = depthAwareBlur(gr, depthNode, camera, {
-    edgeRadius: C.edgeRadius,
-    edgeStrength: C.edgeStrength,
-  });
+  // `depthAwareBlur` is one 5-tap bilateral pass along a texel step and reads its input with
+  // `.sample()`, so each pass is rendered to a texture at the god-ray resolution before the next.
+  const grScale = gr.resolutionScale;
+  const toTexture = (node, scale) => rtt(node, null, null, { resolutionScale: scale });
+  const rays = gr.getTextureNode();
+  const texel = vec2(1).div(vec2(textureSize(rays)));
+  const blurH = toTexture(vec4(depthAwareBlur(rays, depthNode, vec2(texel.x, 0), camera, C.blurSharpness, C.blurRadius)), grScale);
   const strength = uniform(C.strength);
+  // Strength scales the blend weight (the red channel `depthAwareBlend` reads), not the tint: a
+  // strength of zero must leave the scene untouched, not mix it towards black.
+  const blurV = toTexture(vec4(depthAwareBlur(blurH, depthNode, vec2(0, texel.y), camera, C.blurSharpness, C.blurRadius).mul(strength)), grScale);
   const tint = uniform(colour ? new THREE.Color(colour) : light.color.clone());
-  const output = depthAwareBlend(colourNode, blurred.mul(strength), depthNode, camera, {
+  // `depthAwareBlend` calls `textureSize()` and `.sample()` on the scene colour too.
+  const base = colourNode.isTextureNode ? colourNode : toTexture(colourNode, resolutionScale);
+  const output = depthAwareBlend(base, blurV, depthNode, camera, {
     blendColor: tint,
     edgeRadius: C.edgeRadius,
     edgeStrength: C.edgeStrength,
