@@ -73,9 +73,10 @@ async function isComplete(file, entry) {
 /**
  * Make `dir` hold every file in the manifest. Existing files that match size and MD5
  * are left alone and cause no network call. Downloads land in `<file>.part` and are
- * renamed into place only after size and MD5 match.
+ * renamed into place only after size and MD5 match. Each request is aborted after
+ * `timeoutMs`; a stale file at the final path is removed before it is re-downloaded.
  */
-export async function syncAssets({ manifest, dir, fetchImpl = fetch, log = () => {} }) {
+export async function syncAssets({ manifest, dir, fetchImpl = fetch, log = () => {}, timeoutMs = 60_000 }) {
 	const errors = validateManifest(manifest);
 	if (errors.length) throw new AssetError(`Invalid asset manifest:\n  ${errors.join('\n  ')}`, null);
 	const downloaded = [];
@@ -86,7 +87,9 @@ export async function syncAssets({ manifest, dir, fetchImpl = fetch, log = () =>
 			if (await isComplete(final, entry)) { skipped.push(entry.path); continue; }
 			const part = `${final}.part`;
 			try {
-				const res = await fetchImpl(entry.url);
+				// A stale or wrong file must not survive a failed re-download.
+				await rm(final, { force: true });
+				const res = await fetchImpl(entry.url, { signal: AbortSignal.timeout(timeoutMs) });
 				if (!res.ok) throw new AssetError(`${entry.path}: request failed (HTTP ${res.status})`, entry.path);
 				const buf = Buffer.from(await res.arrayBuffer());
 				if (buf.length !== entry.size) throw new AssetError(`${entry.path}: size ${buf.length}, manifest says ${entry.size}`, entry.path);
@@ -97,7 +100,8 @@ export async function syncAssets({ manifest, dir, fetchImpl = fetch, log = () =>
 			} catch (err) {
 				await rm(part, { force: true });
 				if (err instanceof AssetError) throw err;
-				throw new AssetError(`${entry.path}: ${err.message}`, entry.path);
+				const why = err.name === 'TimeoutError' || err.name === 'AbortError' ? `timed out after ${timeoutMs} ms` : err.message;
+				throw new AssetError(`${entry.path}: ${why}`, entry.path);
 			}
 			downloaded.push(entry.path);
 			log(entry.path);

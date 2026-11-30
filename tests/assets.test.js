@@ -85,6 +85,20 @@ describe('asset manifest', () => {
 		await expect(stat(join(dir, 'models/a/a.gltf'))).rejects.toThrow();
 		await expect(stat(join(dir, 'models/a/a.gltf.part'))).rejects.toThrow();
 	});
+	it('removes a stale file when the re-download is also wrong', async () => {
+		await mkdir(join(dir, 'models/a'), { recursive: true });
+		await writeFile(join(dir, 'models/a/a.gltf'), body.subarray(0, 3));
+		await expect(syncAssets({ manifest, dir, fetchImpl: serving(Buffer.from('wrong')) }))
+			.rejects.toMatchObject({ file: 'models/a/a.gltf' });
+		await expect(stat(join(dir, 'models/a/a.gltf'))).rejects.toThrow();
+	});
+	it('turns a stalled request into an error naming the file', async () => {
+		const stalled = (url, { signal }) => new Promise((_, reject) => {
+			signal.addEventListener('abort', () => reject(signal.reason));
+		});
+		await expect(syncAssets({ manifest, dir, fetchImpl: stalled, timeoutMs: 50 }))
+			.rejects.toMatchObject({ file: 'models/a/a.gltf' });
+	});
 	it('names the file when the request fails', async () => {
 		await expect(syncAssets({ manifest, dir, fetchImpl: async () => ({ ok: false, status: 404 }) }))
 			.rejects.toMatchObject({ file: 'models/a/a.gltf' });
