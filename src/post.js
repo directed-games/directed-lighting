@@ -9,7 +9,7 @@ import * as THREE from 'three/webgpu';
 import {
   pass, mrt, output, velocity, normalView, metalness, roughness, diffuseColor,
   int, min, renderOutput, vec3, vec4, float, uniform, screenUV, screenCoordinate, time,
-  fract, dot, vec2, luminance, mix, select, texture3D, builtinAOContext, builtinShadowContext,
+  fract, dot, vec2, luminance, mix, select, texture3D, context,
   convertToTexture, perspectiveDepthToViewZ, positionView, smoothstep, abs, rtt,
   interleavedGradientNoise,
 } from 'three/tsl';
@@ -369,6 +369,50 @@ export function createPost(renderer, scene, camera, quality = {}, {
 
   let aoPass = null, bloomPass = null, prePass = null;
   let aoCamera = null, near = null, far = null;
+  // Every ambient-occlusion term and every sun-shadow term the scene pass applies, multiplied
+  // together by ONE context node. three flattens nested context nodes with an object spread, so two
+  // nested contexts that both define `getAO` (or `getShadow`) do not compose: the inner one replaces
+  // the outer. Stages push their term here instead of wrapping `scenePass.contextNode`.
+  const aoTerms = [];
+  const shadowTerms = [];
+  let tracer = null;
+  let tracerTerms = null;
+  const product = (terms) => terms.reduce((a, b) => a.mul(b));
+  function installLightingContext() {
+    const value = {};
+    if (aoTerms.length) {
+      const occlusion = product(aoTerms);
+      value.getAO = (inputNode, { material }) => {
+        if (material.transparent === true) return inputNode;
+        return inputNode !== null ? inputNode.mul(occlusion) : occlusion;
+      };
+    }
+    if (shadowTerms.length && sun) {
+      const shade = product(shadowTerms);
+      value.getShadow = ({ light, shadowColorNode }) => (light === sun ? shadowColorNode.mul(shade) : shadowColorNode);
+    }
+    scenePass.contextNode = value.getAO || value.getShadow ? context(value) : null;
+    // PassNode caches its merged context on its own version.
+    scenePass.needsUpdate = true;
+  }
+  /** Adds (or with `null` removes) a ray tracer's AO and sun-shadow terms. Idempotent. */
+  function setRayTracing(next) {
+    const usable = next && typeof next.aoNode === 'function' && typeof next.shadowNode === 'function' ? next : null;
+    if (usable !== tracer) {
+      if (tracerTerms) {
+        aoTerms.splice(aoTerms.indexOf(tracerTerms.ao), 1);
+        if (tracerTerms.shadow) shadowTerms.splice(shadowTerms.indexOf(tracerTerms.shadow), 1);
+      }
+      tracer = usable;
+      tracerTerms = usable ? { ao: usable.aoNode(), shadow: sun ? usable.shadowNode() : null } : null;
+      if (tracerTerms) {
+        aoTerms.push(tracerTerms.ao);
+        if (tracerTerms.shadow) shadowTerms.push(tracerTerms.shadow);
+      }
+    }
+    installLightingContext();
+  }
+
   // SSGI and VXGI compute their own ambient occlusion term, so GTAO on top would darken twice.
   const useAO = !!quality.ao && !useSSGI && !useVXGI;
   const useContact = !!(quality.ao && quality.contact && sun);
@@ -411,19 +455,12 @@ export function createPost(renderer, scene, camera, quality = {}, {
     if (scale < 1) packed.setResolutionScale(scale);
     const read = packed.sample(screenUV);
     const own = float(1).sub(smoothstep(P.ao.match, P.ao.match * 3, abs(positionView.z.sub(read.g)).div(positionView.z.negate().mul(0.02).add(1))));
-    const occlusionContext = aoPass ? builtinAOContext(mix(float(1), read.r, own.mul(quality.ao.amount))) : null;
-    scenePass.contextNode = useContact
-      ? builtinShadowContext(mix(float(1), read.b, own.mul(P.contact.amount)), sun, occlusionContext)
-      : occlusionContext;
+    if (aoPass) aoTerms.push(mix(float(1), read.r, own.mul(quality.ao.amount)));
+    if (useContact) shadowTerms.push(mix(float(1), read.b, own.mul(P.contact.amount)));
   }
 
   // Optional real-time GPU BVH ray-traced sun shadows & RTAO
-  if (raytracing && typeof raytracing.createContextNode === 'function') {
-    scenePass.contextNode = raytracing.createContextNode({
-      sun,
-      baseContext: scenePass.contextNode || null,
-    });
-  }
+  setRayTracing(raytracing);
 
   // Real-time Screen-Space Reflections (SSR) for curved metals & glossy walls
   // Supports first-gen mirror SSR and second-gen stochastic GGX SSR + optional RecurrentDenoiseNode.
@@ -692,7 +729,10 @@ export function createPost(renderer, scene, camera, quality = {}, {
     ssgi: ssgiPass,
     vxgi: vxgiPass,
     ssr: ssrPass,
-    raytracing,
+    get raytracing() { return tracer; },
+    /** The AO and sun-shadow terms multiplied into the scene pass: GTAO then ray-traced; contact then ray-traced. */
+    lightingTerms: { ao: aoTerms, shadow: shadowTerms },
+    setRayTracing,
     /** GTAO pass, or null when AO is off or SSGI/VXGI supplies occlusion instead. */
     ao: aoPass,
     /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */

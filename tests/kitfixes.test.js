@@ -5,6 +5,8 @@ import * as THREE from 'three/webgpu';
 import { texture, vec4, float } from 'three/tsl';
 import {
   createGodraysEffect,
+  createPost,
+  QUALITY_PRESETS,
 } from '../src/index.js';
 
 function makeStubRenderer({ webgpu = true } = {}) {
@@ -33,5 +35,53 @@ describe('raymarched god rays', () => {
     expect(fx.godraysNode).toBeTruthy();
     expect(fx.strength.value).toBe(0.65);
     expect(fx.tint.value.getHexString()).toBe('ffaa66');
+  });
+});
+
+describe('combined lighting context', () => {
+  const tracer = () => ({ aoNode: () => float(0.5), shadowNode: () => float(0.25) });
+  const build = (quality, extra = {}) => {
+    const sun = new THREE.DirectionalLight(); sun.castShadow = true;
+    return createPost(makeStubRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(50, 1, 0.1, 500), quality, { sun, ...extra });
+  };
+
+  it('composes ray tracing with GTAO and contact shadows without nesting', () => {
+    const post = build(QUALITY_PRESETS.high, { occlusion: new THREE.Scene(), raytracing: tracer() });
+    expect(post.lightingTerms.ao).toHaveLength(2);
+    expect(post.lightingTerms.shadow).toHaveLength(2);
+    const ctx = post.scenePass.contextNode;
+    expect(ctx.isContextNode).toBe(true);
+    expect(ctx.node).toBeNull();
+    expect(typeof ctx.value.getAO).toBe('function');
+    expect(typeof ctx.value.getShadow).toBe('function');
+    post.dispose();
+  });
+
+  it('installs the tracer alone when no AO or contact pass runs', () => {
+    const post = build(QUALITY_PRESETS.low, { raytracing: tracer() });
+    expect(post.lightingTerms.ao).toHaveLength(1);
+    expect(post.lightingTerms.shadow).toHaveLength(1);
+    expect(post.scenePass.contextNode.isContextNode).toBe(true);
+    post.dispose();
+  });
+
+  it('adds a late tracer once and removes it again', () => {
+    const post = build(QUALITY_PRESETS.high, { occlusion: new THREE.Scene() });
+    expect(post.lightingTerms.ao).toHaveLength(1);
+    const t = tracer();
+    post.setRayTracing(t); post.setRayTracing(t);
+    expect(post.lightingTerms.ao).toHaveLength(2);
+    expect(post.lightingTerms.shadow).toHaveLength(2);
+    post.setRayTracing(null);
+    expect(post.lightingTerms.ao).toHaveLength(1);
+    expect(post.lightingTerms.shadow).toHaveLength(1);
+    post.dispose();
+  });
+
+  it('leaves transparent materials unoccluded', () => {
+    const post = build(QUALITY_PRESETS.low, { raytracing: tracer() });
+    const input = float(1);
+    expect(post.scenePass.contextNode.value.getAO(input, { material: { transparent: true } })).toBe(input);
+    post.dispose();
   });
 });

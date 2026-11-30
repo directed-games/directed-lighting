@@ -40,3 +40,15 @@ test('raymarched god rays fall back to screen-space shafts under a cascaded sun'
     assert.equal(await s.page.evaluate(() => !!window.__directedLighting.post.godrays.godraysNode), false);
   } finally { await s.page.close(); }
 });
+
+test('ray tracing changes the frame on the High preset', async () => {
+  const off = await shoot('scene=gallery&quality=high');
+  await renderFrames(off.page, 10);
+  const noise = mad(off.luma, await readLuma(off.page));
+  const on = await shoot('scene=gallery&quality=high&g.raytracing=rt-shadows-rtao');
+  try {
+    assert.deepEqual(on.problems(), []);
+    const diff = mad(off.luma, on.luma);
+    assert.ok(diff > 4 * noise, `ray tracing changed the frame by ${diff}, noise floor ${noise}`);
+  } finally { await off.page.close(); await on.page.close(); }
+});

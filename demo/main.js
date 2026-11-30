@@ -197,7 +197,6 @@ async function start() {
   });
   if (query.get('overlay')) post.setOverlay(query.get('overlay'));
 
-  const baseSceneContextNode = post.scenePass.contextNode || null;
   const contact = createContactShadows(scene);
   contact.mesh.userData.trace = false;
   contact.mesh.material.userData.trace = false;
@@ -308,7 +307,7 @@ async function start() {
     if (!raytracer) {
       say('Building GPU BVH for hybrid ray tracing…');
       raytracer = await createRayTracedLighting(scene, { shadowSamples: 2, aoSamples: 4 });
-      post.scenePass.contextNode = raytracer.createContextNode({ sun: sky.sun, baseContext: baseSceneContextNode });
+      post.setRayTracing(raytracer);
       say('');
     } else {
       raytracer.setShadowEnabled(true);

@@ -607,6 +607,12 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   ssgi: any;
   vxgi: any;
   ssr: any;
+  /** The ray tracer whose terms are in the scene pass, or null. */
+  readonly raytracing: any | null;
+  /** AO and sun-shadow terms multiplied into the scene pass by one context node (GTAO then ray-traced; contact then ray-traced). */
+  lightingTerms: { ao: any[]; shadow: any[] };
+  /** Adds a `createRayTracedLighting` controller's AO and shadow terms to the scene pass, or removes them with `null`. Idempotent. */
+  setRayTracing(tracer: { aoNode(): any; shadowNode(): any } | null): void;
   /** GTAO pass, or null when AO is off or SSGI/VXGI supplies occlusion instead. */
   ao: any | null;
   /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
@@ -806,7 +812,8 @@ export function createRayTracedLighting(scene: THREE.Scene, options?: any): Prom
   uniforms: Record<string, UniformNode>;
   shadowNode(worldPos?: any, worldNormal?: any): any;
   aoNode(worldPos?: any, worldNormal?: any): any;
-  createContextNode(options?: { sun?: THREE.Light | null; baseContext?: any }): any;
+  /** Standalone context. To combine with GTAO and contact shadows use `createPost({ raytracing })` or `post.setRayTracing()`. */
+  createContextNode(options?: { sun?: THREE.Light | null }): any;
   setShadowEnabled(on: boolean): void;
   setAOEnabled(on: boolean): void;
   setShadowSoftness(rad: number): void;
