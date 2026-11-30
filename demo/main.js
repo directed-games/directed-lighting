@@ -13,7 +13,6 @@ import {
   createLightingContext,
   createRenderer,
   QUALITY_PRESETS,
-  withSettings,
   upscaleSettings,
   createStill,
   createWarmup,
@@ -48,6 +47,7 @@ import {
 } from '../src/index.js';
 import { SCENES, resolveScene } from './scenes/index.js';
 import { createAssetLoader } from './assets.js';
+import { resolveSceneOptions } from './host/sceneOptions.js';
 import assetManifest from './assets.manifest.json';
 
 const query = new URLSearchParams(location.search);
@@ -110,7 +110,8 @@ async function start() {
 
   const ctx = createLightingContext();
   const presetName = QUALITY_PRESETS[query.get('quality')] ? query.get('quality') : 'high';
-  const { quality, changed } = withSettings(QUALITY_PRESETS[presetName], query);
+  const opts = resolveSceneOptions(activeScene, QUALITY_PRESETS[presetName], query);
+  const { quality, changed } = opts;
   const still = createStill(query);
   const upscale = upscaleSettings(quality, query);
   const resolutionScale = query.has('res') ? Math.max(0.5, Math.min(2, +query.get('res') || 1)) : 1;
@@ -137,6 +138,7 @@ async function start() {
   const sky = createSky(scene, renderer, undefined, quality, {
     context: ctx,
     model: query.get('sky') === 'physical' ? 'physical' : 'stylized',
+    ...opts.sky,
   });
   if (activeScene.defaultFogScale != null && sky.uniforms.fogScale) {
     sky.uniforms.fogScale.value = activeScene.defaultFogScale;
@@ -231,6 +233,7 @@ async function start() {
     hour: initialHour,
     minutes: query.has('day') ? +query.get('day') : 0,
     context: ctx,
+    ...opts.daylight,
   });
   const weather = createWeather({ sky, query, hold: activeScene.defaultWeather || 'haze' });
   const warmup = createWarmup(scene, { frames: 3 });
@@ -402,7 +405,7 @@ async function start() {
     cameras: activeScene.cameras,
     daylight,
     segmentSeconds: 5.5,
-    sweepDaylight: true,
+    sweepDaylight: opts.tourSweep,
     hoursPerSecond: 0.45,
     onStateChange: (on) => {
       if (btnTour) {

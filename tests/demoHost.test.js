@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { QUALITY_PRESETS, SETTINGS, optionId, withSettings } from '../src/quality.js';
+import { SCENES } from '../demo/scenes/index.js';
+import { resolveSceneOptions } from '../demo/host/sceneOptions.js';
 import { assetPaths, createAssetLoader, AssetMissingError } from '../demo/assets.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../demo/assets.manifest.json', import.meta.url), 'utf8'));
@@ -34,5 +37,33 @@ describe('demo asset loader', () => {
     const scene = { isGroup: true };
     const loader = createAssetLoader({ manifest, gltfLoader: { loadAsync: async (u) => ({ scene, u }) }, textureLoader: {} });
     expect(await loader.model('metal_office_desk')).toBe(scene);
+  });
+});
+
+describe('demo scene options', () => {
+  const q = (s) => new URLSearchParams(s);
+  it('gives a scene with no overrides exactly what withSettings gives', () => {
+    for (const s of SCENES.filter((x) => !x.quality && !x.sky && !x.daylight)) {
+      const o = resolveSceneOptions(s, QUALITY_PRESETS.high, q(''));
+      expect(o.quality).toEqual(withSettings(QUALITY_PRESETS.high, q('')).quality);
+      expect(o).toMatchObject({ sky: {}, daylight: {}, tourSweep: true, exposureMeter: null, volumeEffects: false });
+    }
+  });
+  it('applies a scene quality override on every preset', () => {
+    for (const name of ['low', 'medium', 'high', 'ultra']) {
+      const o = resolveSceneOptions({ quality: { cascades: 1, shadowReach: 14 } }, QUALITY_PRESETS[name], q(''));
+      expect(o.quality.cascades).toBe(1);
+      expect(o.quality.shadowReach).toBe(14);
+    }
+  });
+  it('lets an explicit URL setting win over the scene', () => {
+    const two = SETTINGS.find((s) => s.key === 'cascades').options.find(([, v]) => v.cascades === 2);
+    const o = resolveSceneOptions({ quality: { cascades: 1 } }, QUALITY_PRESETS.high, q(`g.cascades=${optionId(two[0])}`));
+    expect(o.quality.cascades).toBe(2);
+    expect(o.changed).toContain('cascades');
+  });
+  it('turns the meter off with ?meter=0 and on with defaults for true', () => {
+    expect(resolveSceneOptions({ exposureMeter: true }, QUALITY_PRESETS.high, q('')).exposureMeter).toEqual({ enabled: true });
+    expect(resolveSceneOptions({ exposureMeter: { maxGain: 3 } }, QUALITY_PRESETS.high, q('meter=0')).exposureMeter).toBeNull();
   });
 });
