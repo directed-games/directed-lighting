@@ -240,11 +240,11 @@ function codeCard(lines, notes, alpha) {
   });
 }
 
-function titleCard(t) {
-  // t = seconds since title start
+function titleCard(t, at = 0.5) {
+  // t = seconds since title start; `at` is the title's baseline as a fraction of the frame height
   const a = smooth(0, 0.5, t) * (1 - smooth(4.2, 4.9, t));
   if (a <= 0) return;
-  const y = H * 0.5 + 10;
+  const y = H * at + 10;
   ctx.save();
   const g = ctx.createRadialGradient(W / 2, y - 20, 50, W / 2, y - 20, 760);
   g.addColorStop(0, `rgba(0,0,0,${0.42 * a})`); g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -403,7 +403,7 @@ async function renderFrame(i) {
   if (showBug) bug(o.chapter, ov * afterTitle);
 
   if (o.kind === 'live') {
-    if (o.title != null) titleCard(tShot - o.title);
+    if (o.title != null) titleCard(tShot - o.title, o.titleAt);
     liveTag(ov * afterTitle);
     sliders(o.live(ushot), o.caption, ov * afterTitle);
   } else if (o.kind === 'wipe') {

@@ -213,3 +213,26 @@ ARRI false colour → normals (the albedo view renders node materials incorrectl
 
 Exact camera paths and hours per shot (chosen from scouting), wipe timings within a shot, per-shot
 exposure trims, and which remaining-rows plate the ticker plays over.
+
+## Reshoot around The Room (2026-11-30)
+
+The shot list above is the first cut. The reel was reshot with The Room's god rays as the hook;
+`tools/reel/shots.mjs` and `CUTS` in `tools/reel/timeline.mjs` are the current list.
+
+- **Hook (The Room, three shots, cross-dissolved):** `shaft` — 15:30 → 17:18 from the door side, the beam
+  swinging through the dust with the mullion shadows in the air, title in the lower third; `sunset` —
+  16:39 → 17:19 straight at the window; `nightfall` — 18:06 → 21:30, desk lamp, oil flame and moonlight.
+  The Room's stock cameras see the beam side-on; these look toward the window, where the shaft reads.
+- **God rays** run at strength 0.85 in these shots (the scene's default is 0.5; same live uniform).
+- **Bounce** is re-baked every 3 frames while the hour moves; the demo's scheduler re-bakes every 2 s,
+  which shows as steps at reel speed.
+- `nightfall` starts after sundown: the sun-to-moon handover is a one-frame switch when the sun crosses
+  the horizon (about 17:55 in The Room).
+- **Then the other sets:** storm (alley), time of day (fog monolith), weather (field), looks (gallery).
+- **Menu wipes** open with a god rays / volumetric fog / dust wipe in The Room (the row the first cut
+  could not show). The lighting-stack wipe is close on The Room's desk (measured 5.05; cascades moved to
+  the ticker, since a cascaded sun cannot drive the raymarched shafts). The breather is gone.
+- **End card** plays over the window at 17:18 and shows `npm i github:directed-games/directed-lighting`:
+  the package is not on the npm registry yet.
+- Capture runs its own Vite server with no file watcher (an edit to `demo/` reloaded the pages mid-shot).
+- Lengths: master 2:04, X 1:02, GitHub 0:32.

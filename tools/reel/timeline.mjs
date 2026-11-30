@@ -28,7 +28,8 @@ export const OVERLAYS = {
   // The Room. `title` is the second the title card starts; the slider comes up once the card has gone.
   // The hour formulas repeat the drivers in shots.mjs.
   shaft: {
-    kind: 'live', title: 1.3, chapter: 'Live lighting',
+    // The title sits in the lower third: the bust is in the middle of this frame.
+    kind: 'live', title: 1.3, titleAt: 0.76, chapter: 'Live lighting',
     live: (u) => { const k = 1 - Math.pow(1 - u, 1.6); return [{ label: 'Time of day', value: hhmm(15.5 + k * 1.8), t: k }]; },
     caption: 'Volumetric god rays, raymarched through the sun\u2019s shadow map.',
   },
