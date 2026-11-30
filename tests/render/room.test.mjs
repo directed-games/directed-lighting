@@ -22,14 +22,19 @@ const R = {
   frame: [0, 0, 1, 1],
   deskTop: [0.78, 0.47, 0.9, 0.488],
   window: [0.14, 0.02, 0.31, 0.4],
-  // shaft, Low: a band across the floor patch, floor z -2.3 to -0.7 between x 0.9 and x 1.0, from the
-  // shade north of the patch across the shadows of both upright bars and of the bust on its stand.
-  patchLine: [[0.778, 0.684, 0.657, 0.857], [0.794, 0.691, 0.676, 0.87]],
 };
+
+// Test-only view for the mullion check: square on to the east wall, where the sun patch climbs it. From
+// `shaft` every line across the floor patch also crosses the bust's shadow, which would pass the test with
+// no bars at all. On the wall at y 0.44..0.52, z -2.4..-1.35, the band lies wholly inside the lit patch,
+// clear of the bust's shadow (below y 0.33) and of the top horizontal bar's (about y 0.72), so its only
+// dark runs are the shadows of the two upright bars (about z -2.10 and -1.67).
+const WALL_VIEW = { pos: [0.4, 0.8, -1.85], target: [2.5, 0.6, -1.85] };
+const PATCH_BAND = { from: [2.49, 0.44, -2.4], to: [2.49, 0.44, -1.35], across: [0, 0.08, 0] };
 
 // Thresholds the spec leaves open, each half the measured margin (headless Chrome, 2026-11-30).
 // Cut off / cut on, interior region: measured 12.47 on bounce and 6.36 on threshold; half of the
-// smaller margin over 1 is 2.68.
+// smaller margin over 1 is 2.68, so the threshold is 1 + 2.68.
 const SKY_CUT_MIN_RATIO = 3.68;
 // Mean linear luma of the lamplight frame: measured 0.0197.
 const LAMPLIGHT_FLOOR = 0.0098;
@@ -37,7 +42,10 @@ const LAMPLIGHT_FLOOR = 0.0098;
 before(startHarness);
 after(stopHarness);
 
-/** Opens The Room with `query`, moves to camera `key` (and its hour) and settles 60 frames. */
+/**
+ * Opens The Room with `query`, moves to camera `key` of ROOM_CAMERAS (or a camera object) and its hour,
+ * and settles 60 frames.
+ */
 async function view(key, query = 'quality=high') {
   const { page, problems } = await openPage('/', `scene=the-room&still=1&fsr=0&meter=0&${query}`);
   await page.evaluate((cam) => {
@@ -46,7 +54,7 @@ async function view(key, query = 'quality=high') {
     dl.controls.target.set(...cam.target);
     dl.controls.update();
     if (cam.hour != null) dl.daylight.setHour(cam.hour);
-  }, ROOM_CAMERAS[key]);
+  }, typeof key === 'string' ? ROOM_CAMERAS[key] : key);
   await renderFrames(page, 60);
   return { page, problems };
 }
@@ -144,19 +152,30 @@ test('day to night: lamplight is not black and the desk outshines the window', a
 });
 
 test('mullions on low: luminance across the sun patch alternates lit and shadowed', async () => {
-  const { page } = await view('shaft', 'quality=low');
+  const { page } = await view(WALL_VIEW, 'quality=low');
   try {
-    const luma = await lumaAlong(page, R.patchLine);
+    // Project the band's world-space edges to canvas fractions with the page's camera.
+    const band = await page.evaluate(({ from, to, across }) => {
+      const { camera } = window.__directedLighting;
+      const V = camera.position.constructor;
+      const at = (p) => { const v = new V(...p).project(camera); return [(v.x + 1) / 2, (1 - v.y) / 2]; };
+      const edge = (offset) => [...at(from.map((v, i) => v + offset[i])), ...at(to.map((v, i) => v + offset[i]))];
+      return [edge([0, 0, 0]), edge(across)];
+    }, PATCH_BAND);
+    const luma = await lumaAlong(page, band);
     const lo = Math.min(...luma), hi = Math.max(...luma);
-    const mid = (lo + hi) / 2, band = (hi - lo) * 0.1;
-    // Count crossings of the midpoint, with a small hysteresis band so texture grain is not counted.
+    // Thresholds relative to the band's median (lit plaster): a sample is lit above 85% of it and in
+    // shadow below 60%. A min-max midpoint would adapt to plaster grain and count it when the bars are
+    // gone (measured without bars: 159..180, 6 midpoint crossings); bar shadows dip to about 40..60.
+    const median = [...luma].sort((a, b) => a - b)[Math.floor(luma.length / 2)];
     let state = null, transitions = 0;
     for (const v of luma) {
-      const next = v > mid + band ? 'lit' : v < mid - band ? 'shadow' : state;
+      const next = v > median * 0.85 ? 'lit' : v < median * 0.6 ? 'shadow' : state;
       if (state && next !== state) transitions++;
       state = next;
     }
-    console.log(`# mullions: ${transitions} transitions, luma ${lo.toFixed(0)}..${hi.toFixed(0)}: ${luma.map((v) => v.toFixed(0)).join(' ')}`);
+    console.log(`# mullions: ${transitions} transitions, median ${median.toFixed(0)}, luma ${lo.toFixed(0)}..${hi.toFixed(0)}: ${luma.map((v) => v.toFixed(0)).join(' ')}`);
+    // Both ends are lit, so each bar shadow is two transitions: two bars, at least four.
     assert.ok(transitions >= 4, `only ${transitions} lit/shadow transitions`);
   } finally {
     await page.close();
