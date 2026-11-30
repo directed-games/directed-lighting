@@ -282,6 +282,10 @@ async function start() {
     };
     return createBounceScheduler({ bake, capture });
   }
+  // The sky's environment map was captured in createSky, before createDaylight set the hour's sky
+  // colours, and the kit refreshes it only when the hour changes: until then every material lit by it
+  // saw the stock sky. A scene with a probe grid (The Room) re-captures it now, before the first bake.
+  if (built.probeGrid) sky.environment(true);
   if (bounce) {
     setLoader(80, 'Baking bounce…');
     sky.follow(controls.target);

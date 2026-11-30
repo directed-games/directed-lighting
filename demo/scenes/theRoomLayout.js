@@ -4,16 +4,16 @@
 // Units are metres. The interior spans x -2.5..2.5 (west..east), z -3.5..3.5 (north..south), y 0..3.4.
 // The window is in the west wall, the door in the south wall. At 16:30 the kit's sun stands at about
 // (-0.92, 0.31, 0.23), so light enters travelling +x and slightly -z, lands on the floor from about
-// x 0.2 eastwards, climbs the desk's west pedestal and runs under it, and climbs the east wall.
+// x 0.2 eastwards to just short of the desk, and climbs the east wall.
 
 /** Interior environment intensity on every interior surface: image-based sky light has no occlusion. */
-export const SKY_CUT = 0.1;
+export const SKY_CUT = 0.12;
 
 export const ROOM = {
   interior: { x: [-2.5, 2.5], z: [-3.5, 3.5], height: 3.4 },
   wall: 0.4,
   /** West wall opening: z range, sill and head heights, panes across x high, bar section. */
-  window: { z: [-1.95, -0.65], sill: 0.9, head: 3.0, panes: [3, 4], bar: 0.06 },
+  window: { z: [-1.25, 0.05], sill: 0.9, head: 3.0, panes: [3, 4], bar: 0.06 },
   /** South wall opening: centre x, width, height; the leaf is hinged on its east edge. */
   door: { x: 1.2, width: 1.0, height: 2.1, open: 70 },
   lane: {
@@ -27,6 +27,9 @@ export const ROOM = {
     backdrop: { x: [-9, 16], z: [-15, -8], height: 9 },
   },
   props: {
+    // The desk (2 m by 0.95 m) stands against the north wall, its front at z -2.37: the afternoon patch
+    // stops just short of it. (Pulled forward so the patch climbs it, the patch and the desk lamp light
+    // the same stretch of ceiling and the bounce-follows-the-hour check cannot tell the bakes apart.)
     desk: { at: [0.9, 0, -2.85], rotY: 0 },
     // Turned so the arm reaches forward over the desk and the shade opens onto its right half.
     deskLamp: { at: [1.6, 0, -3.15], rotY: 2.29 },
@@ -34,10 +37,10 @@ export const ROOM = {
     vase: { at: [0.4, 0, -2.55], rotY: 0 },
     goblets: { at: [0.92, 0, -2.55], rotY: 0.4 },
     deskBooks: { at: [0.95, 0, -3.2], rotY: 0.1 },
-    bustStand: { at: [-1.2, 0, -1.6], size: [0.34, 1.05, 0.34] },
-    // Facing south: from `shaft` the window light rakes across the far cheek and the terminator runs
-    // down the face.
-    bust: { rotY: 0.2 },
+    bustStand: { at: [-1.2, 0, -0.9], size: [0.34, 1.05, 0.34] },
+    // Facing south, a little toward the window: from `shaft` the face is in three-quarter view, the window
+    // light rakes across the window-side cheek and the terminator runs down the face.
+    bust: { rotY: -0.2 },
     armchair: { at: [-1.55, 0, 2.5], rotY: Math.PI * 0.8 },
     bookshelf: { at: [-0.9, 0, -3.2], rotY: 0 },
     shelfBooks: [
@@ -63,7 +66,7 @@ export const ROOM_CAMERAS = {
   threshold: { label: 'Threshold', pos: [2.7, 1.6, 7.0], target: [-0.4, 1.2, -1.0] },
   shaft: { label: 'Window Shaft', pos: [2.2, 1.9, 1.9], target: [-0.9, 0.6, -1.6] },
   desk: { label: 'Desk', pos: [1.7, 1.3, -1.5], target: [0.7, 0.85, -2.9] },
-  bounce: { label: 'Bounce', pos: [-2.0, 1.6, -0.4], target: [1.6, 1.5, 2.6] },
+  bounce: { label: 'Bounce', pos: [-2.0, 1.5, -0.4], target: [1.9, 1.95, 1.9] },
   lamplight: { label: 'Lamplight', pos: [2.2, 1.9, 1.9], target: [-0.9, 0.6, -1.6], hour: 21.5 },
 };
 
@@ -81,7 +84,7 @@ export const ROOM_KEY_OVERRIDES = {
   12.0: DAY_SKY,
   14.3: DAY_SKY,
   // Low and warm, but a golden white rather than the stock orange, which tinted the whole interior.
-  16.6: { sky: ['#7e94c4', '#f0cfa8', '#8a7460'], sun: ['#ffcf9e', 4.4], haze: '#c8c4c4' },
+  16.6: { sky: ['#5f86cf', '#b4c8e4', '#7a766f'], sun: ['#ffcc98', 4.4], haze: '#c0c8d4', glow: 0.5 },
   // Sunset turns the patch orange against a sky going blue-violet. The stock key (red sun, red haze and
   // the warm dusk grade) took the whole interior to one red.
   17.7: { sky: ['#5c6898', '#f0a878', '#4c4040'], sun: ['#ffa060', 1.8], haze: '#8e8c9c', grade: 'day' },

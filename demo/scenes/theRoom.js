@@ -36,14 +36,18 @@ export const THE_ROOM_META = {
   // One shadow map, so the dust shaft is shadow-map raymarched on every preset (screen-space shafts need
   // the sun in frame, which no interior camera has). GodraysNode's density is per 100 world units and
   // its distance attenuation is keyed to the shadow camera's far plane (about 200 m out here): at the
-  // menu row's stock values a 5 m room shows no shaft at all.
+  // menu row's stock values a 5 m room shows no shaft at all. The cap is kept well above the typical
+  // weight, so the haze grows with the length of lit air a view ray crosses (bright along the beam, faint
+  // where a ray only clips it); a low cap with a high density saturated every lit ray to the same veil.
   quality: {
     cascades: 1,
     shadowReach: 14,
-    godrays: { mode: 'shadow', strength: 0.65, steps: 32, density: 5, maxDensity: 0.1, distanceAttenuation: 0 },
+    godrays: { mode: 'shadow', strength: 0.5, steps: 32, density: 6, maxDensity: 0.3, distanceAttenuation: 0 },
   },
   sky: {
-    atmosphere: { moons: [{ azimuth: 250, elevation: 26, size: 2.6, colour: '#dfe8ff' }] },
+    // A brighter sky without the stock warm tint: the sky through the window is the room's cool fill
+    // (through the probe bake and on the reveal), and at the stock level the warm floor bounce buried it.
+    atmosphere: { moons: [{ azimuth: 250, elevation: 26, size: 2.6, colour: '#dfe8ff' }], skyGain: 1.5, skyTint: [0.96, 0.98, 1.04] },
     // The stock bias (-0.0006 of a 420 m depth range, about 25 cm) and normal bias are sized for
     // exteriors; at room scale they let the sun through the joints of 40 cm walls. A narrower filter
     // keeps the 6 cm mullion bars' shadows.
@@ -53,7 +57,7 @@ export const THE_ROOM_META = {
   tourSweep: false,
   // A low key (the meter's default middle grey is 0.22) keeps the room an interior: metered to middle
   // grey, the shadowed walls and the bounce frame came up flat.
-  exposureMeter: { minGain: 0.35, maxGain: 3.0, targetLuma: 0.13 },
+  exposureMeter: { minGain: 0.35, maxGain: 3.0, targetLuma: 0.12 },
   volumeEffects: true,
   cameras: ROOM_CAMERAS,
 };
@@ -70,11 +74,12 @@ const FLAT = {
 /** Texture set and world-space tile size (metres per texture repeat) for each shell surface. */
 const SURFACES = {
   plaster: { id: 'painted_plaster_wall', tile: 2.0 },
-  // The worn floorboards (an orange pine as shipped) are desaturated toward a pale, sun-bleached oak and
+  // The worn floorboards (an orange-red pine as shipped, mean sRGB 138/88/48) are desaturated, lifted and
+  // tinted toward a pale, weathered oak (about 145/124/110), and
   // kept mostly matte (roughness 0.6..1), so the window patch and its mullion shadows read against the
   // shade and the bounce off the floor is warm, not orange: at full saturation it tinted the whole room.
   // A glossy finish at the hero camera's grazing view washed the bar shadows out.
-  wood: { id: 'wood_floor_worn', tile: 2.2, roughness: [0.6, 1], albedo: 1.3, saturation: 0.5, turn: true },
+  wood: { id: 'wood_floor_worn', tile: 2.2, roughness: [0.6, 1], albedo: 1.8, saturation: 0.25, tint: [1.0, 0.95, 0.85], turn: true },
   // Window bars and the door leaf: the same boards, dark-stained and with a satin finish.
   joinery: { id: 'wood_floor_worn', tile: 1.2, roughness: [0.45, 0.75], albedo: 0.5, saturation: 0.75 },
   // The cobbles' packed AO channel is close to black across the whole texture (mean 1/255): read as AO it
@@ -126,7 +131,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     colour: '#ffc58a',
     intensity: LAMP_INTENSITY,
     distance: 7,
-    angle: Math.PI / 3,
+    // A 40° half-angle: the shade's opening. Wider, the cone spilled past the desk onto the floor in front
+    // of it, and its bounce lit the ceiling over the afternoon patch.
+    angle: 0.7,
     penumbra: 0.6,
     position: lampAt.position.toArray(),
     target: lampAt.target.toArray(),
@@ -137,7 +144,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   deskLamp.light.shadow.camera.near = 0.05;
 
   const pools = createLampPools(scene, { dynamic: 1, baked: 0 });
-  const flame = { at: new THREE.Vector3(...ROOM.oilFlame.at), colour: new THREE.Color('#ffa24e'), strength: 0, reach: 5 };
+  const flame = { at: new THREE.Vector3(...ROOM.oilFlame.at), colour: new THREE.Color('#ffa24e'), strength: 0, reach: 2.2 };
   // The oil lamp is lit for the evening: out by day, rising as the sun goes down (see update).
   let flameMesh = null;
   const lamps = createLampPoolController({ pools, sources: { dynamic: [flame] }, context: ctx });
@@ -150,8 +157,12 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   probeGrid.userData.probeTint = uniform(new THREE.Color(1, 1, 1));
   scene.add(probeGrid);
   // Brass and the oil lamp reflect the room through a local probe captured after each bake.
+  // The host binds the capture as each prop's plain envMap (no box projection), so it is taken where the
+  // props stand, above the desk: from the middle of the room the window lay in another direction and the
+  // brass showed plaster where the window should be. `far` reaches past the sky dome (5 km): at 60 m the
+  // capture left the sky out, so the window held black.
   const reflectionProbe = createReflectionProbe({
-    id: 'room', position: [0, 1.6, 0], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 128, near: 0.05, far: 60, pmrem: true,
+    id: 'room', position: [0.6, 1.15, -2.3], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 128, near: 0.1, far: 6000, pmrem: true,
   });
   const reflective = [];
 
@@ -331,7 +342,10 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         normalMap: old.normalMap,
         env,
         lightSets,
-        config: { colour: '#ffffff', scatterColor: '#f0c4a8', roughness: 0.42, scale: 0.6 },
+        // The kit's scatter term is unshadowed emission keyed to the sun direction; with the camera looking
+        // toward the window its back lobe lit the whole bust evenly and erased the terminator. A small,
+        // tight lobe keeps the glow at the lit edge, so the bust reads with a lit and a shadowed side.
+        config: { colour: '#e9e4dc', scatterColor: '#f0c4a8', roughness: 0.42, scale: 0.2, power: 8, wrap: 0.25 },
         context: ctx,
       });
       o.material.envMapIntensity = SKY_CUT;
@@ -356,16 +370,17 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
 
   /**
    * Swaps a shell material's flat colour for its texture set read in world space: `albedo` scales the
-   * base colour, `saturation` pulls it toward its own luminance, `roughness` remaps the packed roughness
+   * base colour, `saturation` pulls it toward its own luminance, `tint` multiplies it, `roughness` remaps the packed roughness
    * channel to that range, and `ao: false` ignores a packed AO channel that does not hold AO.
    */
-  function texturize(m, set, { tile, roughness = [0, 1], albedo: gain = 1, saturation = 1, ao = true, turn = false }) {
+  function texturize(m, set, { tile, roughness = [0, 1], albedo: gain = 1, saturation = 1, tint = null, ao = true, turn = false }) {
     const at = worldUV(tile, turn);
     const albedo = texture(set.map, at).bias(ctx.mip.bias);
     const normal = texture(set.normalMap, at).bias(ctx.mip.bias);
     const arm = texture(set.armMap, at).bias(ctx.mip.bias);
     let base = albedo.rgb;
     if (saturation !== 1) base = mix(vec3(luminance(base)), base, saturation);
+    if (tint) base = base.mul(vec3(...tint));
     if (gain !== 1) base = base.mul(gain).min(0.85);
     m.color.set('#ffffff');
     m.colorNode = vec4(base, 1);
@@ -375,8 +390,8 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     if (ao) m.aoNode = arm.r;
     // The path tracer's stand-in reads the plain maps: give it the remapped roughness (the middle of the
     // range) and a grey tint for the albedo gain, so the reference roughly matches the raster look.
-    const tint = Math.min(gain, 1.6) * (saturation < 1 ? 0.95 : 1);
-    m.userData.trace = { map: set.map, normalMap: set.normalMap, color: new THREE.Color(tint, tint, tint), roughness: (roughness[0] + roughness[1]) / 2, metalness: 0 };
+    const grey = Math.min(gain, 1.6) * (saturation < 1 ? 0.95 : 1);
+    m.userData.trace = { map: set.map, normalMap: set.normalMap, color: new THREE.Color(grey, grey, grey), roughness: (roughness[0] + roughness[1]) / 2, metalness: 0 };
     m.needsUpdate = true;
   }
 
@@ -409,6 +424,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         if (!m) continue;
         if (m.isNodeMaterial && !m.lightsNode) m.lightsNode = roomLights;
         m.envMapIntensity = shiny ? 1 : SKY_CUT;
+        // Polished brass: the scanned roughness maps read as a dull satin, which blurred the window in
+        // the reflection to a smear. Halving them keeps the map's variation and makes the window legible.
+        if (shiny && m.metalnessMap && !/glass|flame/i.test(m.name)) m.roughness = 0.5;
         if (!shiny) interiorMaterials.add(m);
       }
     });
