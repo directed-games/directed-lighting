@@ -158,9 +158,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   scene.add(probeGrid);
   // Brass and the oil lamp reflect the room through a local probe captured after each bake.
   // The host binds the capture as each prop's plain envMap (no box projection), so it is taken where the
-  // props stand, above the desk by the brass pan: from the middle of the room the window lay in another direction and the
-  // brass showed plaster where the window should be. `far` reaches past the sky dome (5 km): at 60 m the
-  // capture left the sky out, so the window held black.
+  // props stand, above the desk by the brass pan. From the middle of the room the window lay in another
+  // direction, and the brass showed plaster where the window should be. `far` reaches past the sky dome
+  // (5 km): at 60 m the capture left the sky out, so the window held black.
   const reflectionProbe = createReflectionProbe({
     id: 'room', position: [0.75, 0.97, -3.02], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 256, near: 0.1, far: 6000, pmrem: true,
   });

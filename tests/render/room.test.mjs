@@ -31,10 +31,10 @@ const R = {
   // regions sit symmetrically about the frame's centre, so the vignette weighs them alike.
   ceilingOverPatch: [0.35, 0.18, 0.55, 0.3],
   ceilingOverLamp: [0.35, 0.7, 0.55, 0.82],
-  // lamplight: the north wall between the oil lamp's glow and the desk lamp, above the books, clear of
-  // the lamp's head and arm (from about x 0.82, y 0.28) and the pan's handle (below y 0.27), outside the
-  // desk lamp's cone and at the edge of the oil lamp's 2.2 m reach.
-  nightWall: [0.76, 0.08, 0.81, 0.26],
+  // lamplight: bare north wall below the wall clock (which ends about y 0.14) and above the desk lamp's
+  // head (from about y 0.27) and the pan's handle, to the right of the bookshelf, outside the desk lamp's
+  // cone and at the edge of the oil lamp's 2.2 m reach, so only bounce lights it.
+  nightWall: [0.77, 0.17, 0.82, 0.25],
 };
 
 // Test-only view for the mullion check: square on to the east wall, where the sun patch climbs it. From
@@ -59,10 +59,10 @@ const CEILING_VIEW = { pos: [1.0, 0.3, -2.0], target: [1.0, 3.4, -2.15], free: t
 const SKY_CUT_MIN_RATIO = 2.18;
 // Mean linear luma of the lamplight frame: measured 0.0110; half of it.
 const LAMPLIGHT_FLOOR = 0.0055;
-// With / without the probe grid: shadowed east wall on bounce at 16:30 measured 1.73; north wall above the
-// books at night on lamplight measured 1.54. Half of each margin over 1.
+// With / without the probe grid: shadowed east wall on bounce at 16:30 measured 1.73; bare north wall below
+// the clock at night on lamplight measured 1.67. Half of each margin over 1.
 const BOUNCE_MIN_RATIO = 1.36;
-const NIGHT_BOUNCE_MIN_RATIO = 1.27;
+const NIGHT_BOUNCE_MIN_RATIO = 1.33;
 // After the re-bake at 21:30, ceiling over the desk lamp / ceiling over the afternoon patch: measured
 // 1.34 (0.0051 / 0.0038); half the margin over 1.
 const CEILING_MIN_RATIO = 1.17;
