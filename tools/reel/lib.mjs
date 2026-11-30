@@ -53,17 +53,18 @@ let browser = null;
 let origin = null;
 
 export async function start({ headed = !!process.env.REEL_HEADED } = {}) {
-  // Prefer a dev server that is already running (`npm run dev`); start one only when none answers.
-  const existing = process.env.REEL_ORIGIN || 'http://127.0.0.1:8785';
-  const alive = await fetch(existing).then((r) => r.ok, () => false);
-  if (alive) {
-    origin = existing;
+  // A private server with no file watcher: a capture page must never hot-reload (an edit to the demo
+  // while plates render would restart the page mid-shot). REEL_ORIGIN points at another server instead.
+  if (process.env.REEL_ORIGIN) {
+    origin = process.env.REEL_ORIGIN.replace(/\/$/, '');
   } else {
     server = await createServer({
       root: resolve(ROOT, 'demo'),
       configFile: resolve(ROOT, 'vite.config.js'),
       logLevel: 'silent',
-      server: { port: 8785, host: '127.0.0.1' },
+      // Its own dependency cache, so it never re-optimizes the cache a running `npm run dev` is using.
+      cacheDir: resolve(ROOT, '.cache/reel/vite'),
+      server: { host: '127.0.0.1', hmr: false, watch: null },
     });
     await server.listen();
     origin = server.resolvedUrls.local[0].replace(/\/$/, '');

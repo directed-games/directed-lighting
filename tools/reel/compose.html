@@ -297,7 +297,7 @@ function endCard(t, short) {
   text('Drop-in AAA lighting for three.js games.', lx, ly + 68, { font: `400 32px ${SANS}`, alpha: a2 });
   // install pill
   const a3 = smooth(1.0, 1.7, t);
-  const cmd = 'npm i directed-lighting';
+  const cmd = 'npm i github:directed-games/directed-lighting'; // not on the npm registry yet (README, Install)
   ctx.save(); ctx.font = `500 28px ${MONO}`; const cw = ctx.measureText(cmd).width; ctx.restore();
   const py = ly + 112;
   glass(lx, py, cw + 64, 64, a3, 32);
