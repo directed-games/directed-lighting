@@ -12,55 +12,63 @@ import { startHarness, stopHarness, openPage, renderFrames, regionLinearLuma } f
 import { ROOM_CAMERAS, SKY_CUT } from '../../demo/scenes/theRoomLayout.js';
 
 const R = {
-  // shaft, High: floorboards in full sun south of the bust's shadow (floor x 0.6..1.0, z -1.12..-0.95).
-  sunPatch: [0.65, 0.79, 0.7, 0.81],
+  // shaft, High: floorboards in full sun between two mullion shadows, south of the desk (floor about
+  // x 0.4..0.6, z -1.9..-1.7).
+  sunPatch: [0.68, 0.712, 0.72, 0.728],
   // shaft, High: the west wall's interior face left of the window, in shadow.
   shadowWall: [0.01, 0.08, 0.11, 0.55],
   // Interior surfaces whose sky light the cut removes: the east wall on bounce; on threshold the door
-  // opening, which shows the leaf and the room behind it.
-  interior: { bounce: [0.03, 0.15, 0.2, 0.75], threshold: [0.47, 0.37, 0.6, 0.8] },
-  // lamplight: the whole frame, the lit desk top (with what stands on it), and the window opening.
+  // opening, which shows the room behind it (the bust, the shelves, the floor).
+  interior: { bounce: [0.03, 0.15, 0.2, 0.75], threshold: [0.37, 0.32, 0.53, 0.86] },
+  // lamplight: the whole frame, the lit desk top (with what stands on it), and the window opening
+  // (inside the frame of bars and sky; the window moved north in the look pass).
   frame: [0, 0, 1, 1],
   deskTop: [0.78, 0.47, 0.9, 0.488],
-  window: [0.14, 0.02, 0.31, 0.4],
+  window: [0.25, 0.02, 0.35, 0.2],
   // bounce, High: the east wall in shadow, left of the picture.
   shadowWallFromBounce: [0.03, 0.15, 0.2, 0.75],
-  // CEILING_VIEW: the ceiling where the 16:30 bake puts the most bounce, over the sun patch (x 0.8..1.3,
-  // z -1.1..-1.5), and over the desk between the oil lamp and the desk lamp (x 0.3..1.3, z -2.6..-3.1).
-  ceilingOverPatch: [0.42, 0.32, 0.56, 0.4],
-  ceilingOverLamp: [0.37, 0.62, 0.53, 0.7],
-  // lamplight: the west wall right of the window, above the bust; at night lit only by the lamps. (The
-  // shadowed-wall region left of the window is black at night, about 1/255.)
-  nightWall: [0.33, 0.02, 0.48, 0.16],
+  // CEILING_VIEW: the ceiling just inside the window (x -1.9..-1.6, z -1.5..-1.0), which the afternoon
+  // bake lights from the window and the night bake barely reaches, and the ceiling mid-room (x -0.9..-0.3,
+  // z -1.0..-0.6), which the lamps light at night. (The patch now lands by the desk, under the lamps, so
+  // the ceiling over the patch and over the lamps no longer tell the two bakes apart.)
+  ceilingOverPatch: [0.0, 0.22, 0.08, 0.38],
+  ceilingOverLamp: [0.2, 0.05, 0.35, 0.2],
+  // lamplight: the west wall between the window and the north-west corner; at night lit only by the
+  // lamps. (The shadowed-wall region left of the window is black at night, about 1/255.)
+  nightWall: [0.4, 0.03, 0.52, 0.16],
 };
 
-// Test-only view for the mullion check: square on to the east wall, where the sun patch climbs it. From
-// `shaft` every line across the floor patch also crosses the bust's shadow, which would pass the test with
-// no bars at all. On the wall at y 0.44..0.52, z -2.4..-1.35, the band lies wholly inside the lit patch,
-// clear of the bust's shadow (below y 0.33) and of the top horizontal bar's (about y 0.72), so its only
-// dark runs are the shadows of the two upright bars (about z -2.10 and -1.67).
-const WALL_VIEW = { pos: [0.4, 0.8, -1.85], target: [2.5, 0.6, -1.85] };
-const PATCH_BAND = { from: [2.49, 0.44, -2.4], to: [2.49, 0.44, -1.35], across: [0, 0.08, 0] };
+// Test-only view for the mullion check: onto the east wall, where the sun patch climbs it. From `shaft`
+// every line across the floor patch also crosses the bust's and the desk's shadows, which would pass the
+// test with no bars at all. On the wall the patch spans z -3.18..-1.98 and, in its top row of panes,
+// y 0.74..1.2 (between the top horizontal bar's shadow and the window head's). The band at y 0.98..1.06,
+// z -2.95..-2.1 lies wholly inside that row, above the desk and clear of the lamp, so its only dark runs
+// are the shadows of the two upright bars (about z -2.80 and -2.36).
+const WALL_VIEW = { pos: [0.6, 1.1, -1.3], target: [2.5, 1.0, -2.55] };
+const PATCH_BAND = { from: [2.49, 0.98, -2.95], to: [2.49, 0.98, -2.1], across: [0, 0.08, 0] };
 
-// Test-only view for the ceiling, which no room camera shows: standing under the patch, looking up and
-// north toward the desk. `free` lifts OrbitControls' polar clamp, which would otherwise swing a camera
-// looking up to above the ceiling.
-const CEILING_VIEW = { pos: [1.1, 1.0, 0.6], target: [1.1, 3.4, -1.9], free: true };
+// Test-only view for the ceiling, which no room camera shows: from low in the middle of the room, looking
+// up and north over the window wall and the desk. `free` lifts OrbitControls' polar clamp, which would
+// otherwise swing a camera looking up to above the ceiling.
+const CEILING_VIEW = { pos: [0.4, 0.3, -0.6], target: [0.4, 3.4, -1.9], free: true };
 
 // Thresholds the spec leaves open, each half the measured margin (headless Chrome, 2026-11-30, with the
-// probe grid baked; the spec's fixed 4x contrast measured 5.81).
+// probe grid baked; the spec's fixed 4x contrast measured 5.81, and 12.94 after the look pass).
 // Cut off / cut on, interior region: measured 7.14 on bounce and 5.81 on threshold; half of the
-// smaller margin over 1 is 2.41, so the threshold is 1 + 2.41. (Before bounce: 12.47 and 6.36.)
+// smaller margin over 1 is 2.41, so the threshold is 1 + 2.41. (Before bounce: 12.47 and 6.36. After the
+// look pass, with the sky cut at 0.1 and the dust shaft raymarched: 30.63 and 4.31; the shaft's veil in
+// the doorway is not cut.)
 const SKY_CUT_MIN_RATIO = 3.41;
-// Mean linear luma of the lamplight frame: measured 0.0214 (0.0197 before bounce).
+// Mean linear luma of the lamplight frame: measured 0.0214 (0.0197 before bounce; 0.0126 after the look
+// pass, with the oil lamp at half strength and a dimmer, cooler moon).
 const LAMPLIGHT_FLOOR = 0.0107;
 // With / without the probe grid: shadowed east wall on bounce at 16:30 measured 1.99; west wall at
-// night on lamplight measured 2.23.
+// night on lamplight measured 2.23. (After the look pass: 3.04 and 1.82.)
 const BOUNCE_MIN_RATIO = 1.49;
 const NIGHT_BOUNCE_MIN_RATIO = 1.61;
 // Longest frame while the grid re-bakes and the reflection probe re-captures. Measured 16.8 ms, the same
-// as a steady frame at 60 Hz; before the capture had its own render context, two frames per re-bake
-// took about 117 ms (every material rebuilt). Three 60 Hz frames.
+// as a steady frame at 60 Hz (also after the look pass); before the capture had its own render context,
+// two frames per re-bake took about 117 ms (every material rebuilt). Three 60 Hz frames.
 const REBAKE_FRAME_LIMIT_MS = 50;
 
 before(startHarness);

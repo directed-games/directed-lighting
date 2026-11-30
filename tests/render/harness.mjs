@@ -47,10 +47,11 @@ export async function stopHarness() {
 /**
  * Opens `path?query`, collecting every console error, uncaught exception, failed request, and three.js
  * deprecation warning, and waits until `window[ready]` is set. The demo's index page reports a failed
- * start in `#status`; any page fails fast on an uncaught exception before it is ready.
+ * start in `#status`; any page fails fast on an uncaught exception before it is ready. `viewport` sets
+ * the page size (960x600 by default, which the measured region rectangles assume).
  */
-export async function openPage(path, query = '', { ready = '__directedLighting', beforeLoad } = {}) {
-  const page = await browser.newPage({ viewport: { width: 960, height: 600 } });
+export async function openPage(path, query = '', { ready = '__directedLighting', beforeLoad, viewport = { width: 960, height: 600 } } = {}) {
+  const page = await browser.newPage({ viewport });
   const problems = [];
   let failStart;
   const startFailed = new Promise((_, reject) => { failStart = reject; });

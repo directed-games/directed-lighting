@@ -654,6 +654,8 @@ async function start() {
   window.__directedLighting = {
     sceneId: activeScene.id,
     sceneApi: built.api || null,
+    cameras: activeScene.cameras,
+    defaultHour: initialHour,
     ctx, renderer, scene, camera, controls, sky, daylight, weather, post, mirror, autoExposure, autoScaler, debugViews,
     storm, flashlight, tour, sunScrubber, warmup, ui, audit, bounce,
     inspectMaterials: (opts) => inspectMaterials(scene, opts),

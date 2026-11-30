@@ -78,7 +78,7 @@ describe('demo volume effects', () => {
     expect(resolveSceneOptions({ exposureMeter: { enabled: false, maxGain: 3 } }, QUALITY_PRESETS.high, q('')).exposureMeter).toBeNull();
   });
   it('asks The Room for the meter and volume effects', () => {
-    expect(THE_ROOM_META.exposureMeter).toEqual({ minGain: 0.35, maxGain: 3.0 });
+    expect(THE_ROOM_META.exposureMeter).toEqual({ minGain: 0.35, maxGain: 3.0, targetLuma: 0.13 });
     expect(THE_ROOM_META.volumeEffects).toBe(true);
   });
   it('scales fog from the scene base and leaves the tint alone for a neutral sample', () => {

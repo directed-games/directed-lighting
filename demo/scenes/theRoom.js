@@ -7,7 +7,7 @@
 // surfaces and props are Poly Haven CC0 assets fetched by `npm run assets`. Without an asset loader
 // (unit tests in Node) the shell is built with flat colours, no props, and `ready` is already resolved.
 import * as THREE from 'three/webgpu';
-import { lights, positionWorld, normalWorld, texture, normalMap, select, vec4, uniform } from 'three/tsl';
+import { lights, positionWorld, normalWorld, texture, normalMap, select, vec3, vec4, uniform, mix, luminance } from 'three/tsl';
 import {
   DAY,
   SUN_SHADOW,
@@ -33,7 +33,15 @@ export const THE_ROOM_META = {
   tagline: 'Sun through a mullioned window · bounce-only fill · IES desk lamp · door to a sunlit lane · Assets: Poly Haven (CC0)',
   defaultHour: 16.5,
   defaultWeather: 'blue',
-  quality: { cascades: 1, shadowReach: 14 },
+  // One shadow map, so the dust shaft is shadow-map raymarched on every preset (screen-space shafts need
+  // the sun in frame, which no interior camera has). GodraysNode's density is per 100 world units and
+  // its distance attenuation is keyed to the shadow camera's far plane (about 200 m out here): at the
+  // menu row's stock values a 5 m room shows no shaft at all.
+  quality: {
+    cascades: 1,
+    shadowReach: 14,
+    godrays: { mode: 'shadow', strength: 0.65, steps: 32, density: 5, maxDensity: 0.1, distanceAttenuation: 0 },
+  },
   sky: {
     atmosphere: { moons: [{ azimuth: 250, elevation: 26, size: 2.6, colour: '#dfe8ff' }] },
     // The stock bias (-0.0006 of a 420 m depth range, about 25 cm) and normal bias are sized for
@@ -43,7 +51,9 @@ export const THE_ROOM_META = {
   },
   daylight: { config: { keys } },
   tourSweep: false,
-  exposureMeter: { minGain: 0.35, maxGain: 3.0 },
+  // A low key (the meter's default middle grey is 0.22) keeps the room an interior: metered to middle
+  // grey, the shadowed walls and the bounce frame came up flat.
+  exposureMeter: { minGain: 0.35, maxGain: 3.0, targetLuma: 0.13 },
   volumeEffects: true,
   cameras: ROOM_CAMERAS,
 };
@@ -51,7 +61,8 @@ export const THE_ROOM_META = {
 /** Flat colours for the shell when no assets are loaded (Node unit tests). */
 const FLAT = {
   plaster: { colour: '#d6cfc2', roughness: 0.9 },
-  wood: { colour: '#6a4a32', roughness: 0.6 },
+  wood: { colour: '#8a6a50', roughness: 0.85 },
+  joinery: { colour: '#3e2c20', roughness: 0.6 },
   cobble: { colour: '#7a746c', roughness: 0.85 },
   brick: { colour: '#8a4c3c', roughness: 0.85 },
 };
@@ -59,11 +70,16 @@ const FLAT = {
 /** Texture set and world-space tile size (metres per texture repeat) for each shell surface. */
 const SURFACES = {
   plaster: { id: 'painted_plaster_wall', tile: 2.0 },
-  // The worn floorboards are lifted toward a pale, sun-bleached oak and kept matte (roughness 0.7..1), so
-  // the window patch and its mullion shadows read against the shade: a glossy finish at the hero
-  // camera's grazing view washed the bar shadows out.
-  wood: { id: 'wood_floor_worn', tile: 2.2, roughness: [0.7, 1], albedo: 1.7, turn: true },
-  cobble: { id: 'cobblestone_01', tile: 2.5 },
+  // The worn floorboards (an orange pine as shipped) are desaturated toward a pale, sun-bleached oak and
+  // kept mostly matte (roughness 0.6..1), so the window patch and its mullion shadows read against the
+  // shade and the bounce off the floor is warm, not orange: at full saturation it tinted the whole room.
+  // A glossy finish at the hero camera's grazing view washed the bar shadows out.
+  wood: { id: 'wood_floor_worn', tile: 2.2, roughness: [0.6, 1], albedo: 1.3, saturation: 0.5, turn: true },
+  // Window bars and the door leaf: the same boards, dark-stained and with a satin finish.
+  joinery: { id: 'wood_floor_worn', tile: 1.2, roughness: [0.45, 0.75], albedo: 0.5, saturation: 0.75 },
+  // The cobbles' packed AO channel is close to black across the whole texture (mean 1/255): read as AO it
+  // removed all sky light from the lane, which went black wherever the sun did not reach.
+  cobble: { id: 'cobblestone_01', tile: 2.5, ao: false },
   brick: { id: 'red_brick_03', tile: 2.0 },
 };
 
@@ -78,6 +94,23 @@ function worldUV(tile, turn = false) {
 }
 
 const DEG = Math.PI / 180;
+const UP = new THREE.Vector3(0, 1, 0);
+/** Height of the desk top, where the desk props stand. */
+const DESK_TOP = 0.79;
+/** Interior surfaces of the window reveal see the sky directly: they keep most of its light (cool by day). */
+const REVEAL_SKY = 0.8;
+
+/**
+ * Where the desk lamp's light sits and points in the room: the lamp model's bulb and shade axis carried
+ * by its pose, so the IES pool lands where the shade points.
+ */
+export function deskLampLight({ at, rotY }, { bulb, aim, inset }) {
+  const turn = new THREE.Quaternion().setFromAxisAngle(UP, rotY);
+  const base = new THREE.Vector3(at[0], DESK_TOP, at[2]);
+  const axis = new THREE.Vector3(...aim).normalize().applyQuaternion(turn);
+  const position = new THREE.Vector3(...bulb).applyQuaternion(turn).add(base).addScaledVector(axis, inset);
+  return { position, axis, target: position.clone().add(axis) };
+}
 
 export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, ctx, extraLights = [], assets }) {
   const { interior: I, wall: T, window: W, door: D, lane: L, props: P } = ROOM;
@@ -86,14 +119,17 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   const H = I.height;
 
   // --- Practicals -------------------------------------------------------------------------------
+  const lampAt = deskLampLight(P.deskLamp, ROOM.deskLight);
+  const LAMP_INTENSITY = 7;
+  let lampOn = true;
   const deskLamp = createIESSpotLight(scene, {
     colour: '#ffc58a',
-    intensity: 7,
+    intensity: LAMP_INTENSITY,
     distance: 7,
     angle: Math.PI / 3,
     penumbra: 0.6,
-    position: ROOM.deskLight.at,
-    target: ROOM.deskLight.target,
+    position: lampAt.position.toArray(),
+    target: lampAt.target.toArray(),
     iesMap: makeProceduralIESTexture('downlight'),
     castShadow: true,
     shadowMapSize: 1024,
@@ -101,7 +137,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   deskLamp.light.shadow.camera.near = 0.05;
 
   const pools = createLampPools(scene, { dynamic: 1, baked: 0 });
-  const flame = { at: new THREE.Vector3(...ROOM.oilFlame.at), colour: new THREE.Color('#ffa24e'), strength: 1.6, reach: 5 };
+  const flame = { at: new THREE.Vector3(...ROOM.oilFlame.at), colour: new THREE.Color('#ffa24e'), strength: 0, reach: 5 };
+  // The oil lamp is lit for the evening: out by day, rising as the sun goes down (see update).
+  let flameMesh = null;
   const lamps = createLampPoolController({ pools, sources: { dynamic: [flame] }, context: ctx });
 
   // --- Bounce ---------------------------------------------------------------------------------------
@@ -139,6 +177,8 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     ceiling: surface('ceiling', 'plaster', true),
     facade: surface('facade', 'plaster', false),
     wood: surface('wood', 'wood', true),
+    joinery: surface('joinery', 'joinery', true),
+    reveal: surface('reveal', 'plaster', false),
     cobble: surface('cobble', 'cobble', false),
     brick: surface('brick', 'brick', false),
   };
@@ -146,6 +186,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   // The ceiling casts from its top face. Cast from the underside (the default for merged proxies), the
   // sun leaks along every wall-to-ceiling joint, where receivers sit within the bias of that face.
   mats.ceiling.shadowSide = THREE.FrontSide;
+  mats.reveal.envMapIntensity = REVEAL_SKY;
 
   // --- Shell ------------------------------------------------------------------------------------
   const stillMeshes = [];
@@ -194,16 +235,23 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   box([DX1, 0, ZS], [XE, top, ZS + skin], mats.facade);
   box([DX0, D.height, ZS], [DX1, top, ZS + skin], mats.facade);
 
+  // Window reveal: a thin skin on its four faces. They look straight at the sky, so they keep its light
+  // (the cool side of the day's warm-against-cool), where the sky cut would leave them dead grey.
+  box([XO, W.sill, WZ0], [X0, W.head, WZ0 + skin], mats.reveal);
+  box([XO, W.sill, WZ1 - skin], [X0, W.head, WZ1], mats.reveal);
+  box([XO, W.sill, WZ0], [X0, W.sill + skin, WZ1], mats.reveal);
+  box([XO, W.head - skin, WZ0], [X0, W.head, WZ1], mats.reveal);
+
   // Window bars: 3 panes across by 4 high, in the middle of the reveal. No glazing.
   const [across, high] = W.panes;
   const barX = X0 - T / 2, b = W.bar / 2;
   for (let k = 1; k < across; k++) {
     const z = WZ0 + ((WZ1 - WZ0) * k) / across;
-    box([barX - b, W.sill, z - b], [barX + b, W.head, z + b], mats.wood);
+    box([barX - b, W.sill, z - b], [barX + b, W.head, z + b], mats.joinery);
   }
   for (let k = 1; k < high; k++) {
     const y = W.sill + ((W.head - W.sill) * k) / high;
-    box([barX - b, y - b, WZ0], [barX + b, y + b, WZ1], mats.wood);
+    box([barX - b, y - b, WZ0], [barX + b, y + b, WZ1], mats.joinery);
   }
 
   // Door leaf hinged on its east edge, standing open inwards.
@@ -211,7 +259,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   hinge.position.set(DX1, 0, Z1);
   hinge.rotation.y = -D.open * DEG;
   scene.add(hinge);
-  box([-D.width + 0.01, 0.01, -0.05], [0, D.height - 0.02, 0], mats.wood, hinge);
+  box([-D.width + 0.01, 0.01, -0.05], [0, D.height - 0.02, 0], mats.joinery, hinge);
 
   // --- Lane -------------------------------------------------------------------------------------
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(L.ground, L.ground).rotateX(-Math.PI / 2), mats.cobble);
@@ -222,6 +270,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   box([F.x[0], 0, F.z], [F.x[1], F.height, F.z + F.depth], mats.brick);
   const G = L.gardenWall;
   box([G.x - G.thickness, 0, G.z[0]], [G.x, G.height, G.z[1]], mats.brick);
+  const N = L.neighbour, B = L.backdrop;
+  box([N.x[0], 0, N.z], [N.x[1], N.height, ZS], mats.brick);
+  box([B.x[0], 0, B.z[0]], [B.x[1], B.height, B.z[1]], mats.facade);
 
   // Bust stand: a plain plaster plinth in the window light.
   const S = P.bustStand;
@@ -255,11 +306,11 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     const ids = ['metal_office_desk', 'desk_lamp_arm_01', 'vintage_oil_lamp', 'brass_vase_01', 'brass_goblets',
       'book_encyclopedia_set_01', 'marble_bust_01', 'ArmChair_01', 'wooden_bookshelf_worn', 'wall_clock', 'fancy_picture_frame_01'];
     const models = Object.fromEntries((await Promise.all(ids.map((id) => assets.model(id)))).map((m, i) => [ids[i], m]));
-    const deskTop = 0.79;
-    const onDesk = (p) => ({ ...p, at: [p.at[0], deskTop, p.at[2]] });
+    const onDesk = (p) => ({ ...p, at: [p.at[0], DESK_TOP, p.at[2]] });
     place(models.metal_office_desk, P.desk);
-    place(models.desk_lamp_arm_01, onDesk(P.deskLamp));
-    place(models.vintage_oil_lamp, onDesk(P.oilLamp), { reflective: true });
+    place(models.desk_lamp_arm_01, onDesk(P.deskLamp), { emitter: /light/i, glow: '#ffd7a0', level: 0.5 });
+    place(models.vintage_oil_lamp, onDesk(P.oilLamp), { reflective: true, emitter: /flame/i, glow: '#ffb466', level: 0 });
+    models.vintage_oil_lamp.traverse((o) => { if (o.isMesh && /flame/i.test(o.material.name)) flameMesh = o; });
     place(models.brass_vase_01, onDesk(P.vase), { reflective: true });
     place(models.brass_goblets, onDesk(P.goblets), { reflective: true });
     place(models.book_encyclopedia_set_01, onDesk(P.deskBooks));
@@ -303,19 +354,29 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     });
   }
 
-  /** Swaps a shell material's flat colour for its texture set read in world space. */
-  function texturize(m, set, { tile, roughness = [0, 1], albedo: gain = 1, turn = false }) {
+  /**
+   * Swaps a shell material's flat colour for its texture set read in world space: `albedo` scales the
+   * base colour, `saturation` pulls it toward its own luminance, `roughness` remaps the packed roughness
+   * channel to that range, and `ao: false` ignores a packed AO channel that does not hold AO.
+   */
+  function texturize(m, set, { tile, roughness = [0, 1], albedo: gain = 1, saturation = 1, ao = true, turn = false }) {
     const at = worldUV(tile, turn);
     const albedo = texture(set.map, at).bias(ctx.mip.bias);
     const normal = texture(set.normalMap, at).bias(ctx.mip.bias);
     const arm = texture(set.armMap, at).bias(ctx.mip.bias);
+    let base = albedo.rgb;
+    if (saturation !== 1) base = mix(vec3(luminance(base)), base, saturation);
+    if (gain !== 1) base = base.mul(gain).min(0.85);
     m.color.set('#ffffff');
-    m.colorNode = vec4(gain === 1 ? albedo.rgb : albedo.rgb.mul(gain).min(0.85), 1);
+    m.colorNode = vec4(base, 1);
     m.normalNode = normalMap(normal.rgb);
     m.roughnessNode = arm.g.mul(roughness[1] - roughness[0]).add(roughness[0]);
     m.metalnessNode = arm.b;
-    m.aoNode = arm.r;
-    m.userData.trace = { map: set.map, normalMap: set.normalMap, roughness: m.roughness };
+    if (ao) m.aoNode = arm.r;
+    // The path tracer's stand-in reads the plain maps: give it the remapped roughness (the middle of the
+    // range) and a grey tint for the albedo gain, so the reference roughly matches the raster look.
+    const tint = Math.min(gain, 1.6) * (saturation < 1 ? 0.95 : 1);
+    m.userData.trace = { map: set.map, normalMap: set.normalMap, color: new THREE.Color(tint, tint, tint), roughness: (roughness[0] + roughness[1]) / 2, metalness: 0 };
     m.needsUpdate = true;
   }
 
@@ -324,11 +385,24 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
    * `reflective` prop keeps full environment intensity (the host binds the room's reflection probe to it)
    * and is left out of the sky cut.
    */
-  function place(model, { at, rotY = 0 }, { reflective: shiny = false } = {}) {
+  function place(model, { at, rotY = 0 }, { reflective: shiny = false, emitter = null, glow = '#ffffff', level = 1 } = {}) {
     model.position.set(...at);
     model.rotation.y = rotY;
     scene.add(model);
+    // An emitter (the lamp bulb, the oil-lamp flame) is set to a warm glow that does not clip, before the
+    // kit sorts glowing meshes, and casts no shadow: the practical's light sits inside it.
+    const emitters = new Set();
+    if (emitter) {
+      model.traverse((o) => {
+        if (!o.isMesh || !emitter.test(o.material.name)) return;
+        o.material.emissive.set(glow);
+        o.material.emissiveIntensity = level;
+        emitters.add(o);
+      });
+    }
     const prep = prepareGLTF(model, null, { env, lightsNode: roomLights, context: ctx });
+    for (const o of emitters) o.castShadow = false;
+    prep.staticMeshes = prep.staticMeshes.filter((o) => !emitters.has(o));
     model.traverse((o) => {
       if (!o.isMesh || !o.material) return;
       for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
@@ -365,10 +439,21 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         for (const m of interiorMaterials) m.envMapIntensity = on ? SKY_CUT : 1;
       },
     },
-    onSpotLightToggle: (on) => { deskLamp.setIntensity(on ? 7 : 0); },
+    onSpotLightToggle: (on) => { lampOn = on; },
     update(t, dt, camera, contactGroup) {
-      // Oil-lamp flicker, as Cathedral's braziers did.
-      flame.strength = 1.6 * (0.86 + 0.1 * Math.sin(t * 7.9) + 0.06 * Math.sin(t * 17.3 + 1.3));
+      // Oil-lamp flicker, as Cathedral's braziers did, scaled by how far the sun has gone down: out in
+      // daylight (the sun's own strength), lit at dusk and through the night (the moon is not shown).
+      const sunUp = (sky.uniforms?.sunShown?.value ?? 1) > 0.5 && sky.sun.intensity > 0;
+      const evening = sunUp ? 1 - THREE.MathUtils.smoothstep(sky.sun.intensity, 0.4, 2.4) : 1;
+      const flicker = 0.86 + 0.1 * Math.sin(t * 7.9) + 0.06 * Math.sin(t * 17.3 + 1.3);
+      flame.strength = 0.8 * evening * flicker;
+      // The desk lamp burns all day but is turned down while the sun is up, so by day its pool is a faint
+      // warm spot and from dusk it is the key.
+      deskLamp.setIntensity(lampOn ? LAMP_INTENSITY * (0.35 + 0.65 * evening) : 0);
+      if (flameMesh) {
+        flameMesh.visible = evening > 0.02;
+        flameMesh.material.emissiveIntensity = 0.9 * evening * flicker;
+      }
       contactGroup.begin();
       // Under each of the desk's two pedestals: one footprint the desk's size would darken the sun patch.
       for (const side of [-0.72, 0.72]) contactGroup.add(P.desk.at[0] + side, 0, P.desk.at[2], 0.48, 0, 0.6);
