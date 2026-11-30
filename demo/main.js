@@ -286,17 +286,22 @@ async function start() {
   // colours, and the kit refreshes it only when the hour changes: until then every material lit by it
   // saw the stock sky. A scene with a probe grid (The Room) re-captures it now, before the first bake.
   if (built.probeGrid) sky.environment(true);
-  if (bounce) {
-    setLoader(80, 'Baking bounce…');
-    sky.follow(controls.target);
-    bounce.force(daylight.hour);
-  }
-  const warmup = createWarmup(scene, { frames: 3 });
-
+  // The URL look comes before the first bake, which should hold the hour and look the first frame shows.
   const urlLook = decodeLookFromParam(query.get('look'));
   if (urlLook) {
     applyLookPreset(urlLook, { daylight, weather, sky, post, context: ctx });
   }
+  if (bounce) {
+    setLoader(80, 'Baking bounce…');
+    // The bake is synchronous: yield one frame so the loader's text paints first.
+    await new Promise(requestAnimationFrame);
+    sky.follow(controls.target);
+    // The scene sets its practicals for the hour in update(); with a long step every fade snaps, so the
+    // first bake holds the desk lamp and oil lamp the first frame shows, not their constructor levels.
+    if (built.update) built.update(0, 1e3, camera, contactGroup);
+    bounce.force(daylight.hour);
+  }
+  const warmup = createWarmup(scene, { frames: 3 });
 
   // --- On-Canvas Draggable Split-Screen Wipe ---
   const ptWipeEl = document.getElementById('pt-wipe');
@@ -599,9 +604,15 @@ async function start() {
     }
   });
 
+  // A scene's quality override is part of every preset it runs, so the panel's "Preset's (…)" labels
+  // name what actually runs there.
+  const panelPresets = activeScene.quality
+    ? Object.fromEntries(Object.entries(QUALITY_PRESETS).map(([k, p]) => [k, { ...p, ...activeScene.quality }]))
+    : undefined;
   ui = createControls({
     query,
     name: presetName,
+    presets: panelPresets,
     backend,
     upscale,
     scene,
@@ -701,8 +712,6 @@ async function start() {
     flashlight.update(camera, dt);
     sky.follow(controls.target);
     if (raytracer) raytracer.update(sky.sunDir);
-    // Wall-clock seconds, so a re-bake also runs under ?still=1.
-    if (bounce && !traced) bounce.update(frameMs / 1000, daylight.hour);
 
     const zoneSample = built.volumes ? built.volumes.sample(camera.position) : { exposure: 1, active: [] };
     activeZoneName = zoneSample.active.length ? zoneSample.active[zoneSample.active.length - 1].id : null;
@@ -723,6 +732,9 @@ async function start() {
 
     if (!traced) {
       if (built.update) built.update(t, still ? 1e3 : dt, camera, contactGroup);
+      // After the scene has set its lights for this frame's hour, so a bake never starts on last frame's.
+      // Wall-clock seconds, so a re-bake also runs under ?still=1.
+      if (bounce) bounce.update(frameMs / 1000, daylight.hour);
       contact.commit();
       renderer.info.reset();
       post.render();

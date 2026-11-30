@@ -439,7 +439,11 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         // Polished brass: the scanned roughness maps read as a dull satin. A factor of 0.2 keeps the map's
         // variation. (A chrome ball with the same probe shows the window and the barred patch sharply; on
         // the brass, from `desk`, the window falls near the props' silhouettes and the patina hides it.)
-        if (shiny && m.metalnessMap && !/glass|flame/i.test(m.name)) m.roughness = 0.2;
+        if (shiny && m.metalnessMap && !/glass|flame/i.test(m.name)) {
+          m.roughness = 0.2;
+          // prepareGLTF recorded the path tracer's stand-in before this polish.
+          if (m.userData.trace) m.userData.trace.roughness = 0.2;
+        }
         // The mirror prop is polished flat: no colour, roughness, metal or normal map, so the scorch marks,
         // patina and dents do not break the window's reflection up.
         if (mirror) {
@@ -456,6 +460,11 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
           // inside shades as the flat face it is (the pan's own up axis, in view space).
           m.normalNode = cameraViewMatrix.mul(vec4(modelNormalMatrix.mul(vec3(0, 1, 0)), 0)).xyz.normalize();
           m.needsUpdate = true;
+          // The path tracer's stand-in, recorded by prepareGLTF before the polish, gets the same finish.
+          if (m.userData.trace) {
+            const { map: _map, normalMap: _normalMap, ...rest } = m.userData.trace;
+            m.userData.trace = { ...rest, color: m.color.clone(), roughness: 0.03, metalness: 1 };
+          }
         }
         if (!shiny) interiorMaterials.add(m);
       }
@@ -489,7 +498,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     },
     onSpotLightToggle: (on) => { lampOn = on; },
     update(t, dt, camera, contactGroup) {
-      // Oil-lamp flicker, as Cathedral's braziers did, scaled by how far the sun has gone down: out in
+      // Oil-lamp flicker (two detuned sines), scaled by how far the sun has gone down: out in
       // daylight (the sun's own strength), lit at dusk and through the night (the moon is not shown).
       const sunUp = (sky.uniforms?.sunShown?.value ?? 1) > 0.5 && sky.sun.intensity > 0;
       const evening = sunUp ? 1 - THREE.MathUtils.smoothstep(sky.sun.intensity, 0.4, 2.4) : 1;
