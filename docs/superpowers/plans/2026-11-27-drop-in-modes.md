@@ -14,7 +14,7 @@
 
 - Three.js `0.187.x`, imports only from `three/webgpu`, `three/tsl`, `three/addons/...`.
 - At most 16 samplers per shader stage on every material the kit creates or modifies.
-- No build step and no `prepare` script; `npm install github:idnn-productions/directed-lighting#<tag>` must work.
+- No build step and no `prepare` script; `npm install github:directed-games/directed-lighting#<tag>` must work.
 - The host keeps control of its camera, animation loop and objects. Coexist never removes or replaces game objects; every write to a game-owned object or setting goes through the ledger.
 - Every new public export goes in `src/index.js` and `types/index.d.ts`.
 - Code style per `AGENTS.md`: two-space indent, single quotes, semicolons, explicit `.js` extensions, `create*` factories, UPPERCASE default tables.
@@ -665,7 +665,7 @@ Region fractions for the lamp, shadow and metal box are measured once in Step 3 
 - Test: `tests/lighting.test.js` (package contents)
 
 **Interfaces:**
-- Produces: `INTEGRATION.md` with, in order: install (npm, and `npm install github:idnn-productions/directed-lighting#<tag>` with "pin a tag or commit"); the recommended workflow from the spec (worktree → install → coexist → `rig.check()` until `ok` → run dev server and send the person the URL with `dl-debug=1` → offer take-over steps one at a time); one section per option (`sun`, `post`, `overhaul`, `worldScale`, `pools`, `environment`, `autoShadows`, `fillScale`, `debug`) with the exact call, what it changes in the game, and the `check()` item that verifies it; levels and actors; `adoptLights`, `adoptMaterials`; `setEnabled` before/after toggle and how to wire a key to it; the `post: 'node'` stage list and `outputColorTransform = false`; `npx directed-lighting check`.
+- Produces: `INTEGRATION.md` with, in order: install (npm, and `npm install github:directed-games/directed-lighting#<tag>` with "pin a tag or commit"); the recommended workflow from the spec (worktree → install → coexist → `rig.check()` until `ok` → run dev server and send the person the URL with `dl-debug=1` → offer take-over steps one at a time); one section per option (`sun`, `post`, `overhaul`, `worldScale`, `pools`, `environment`, `autoShadows`, `fillScale`, `debug`) with the exact call, what it changes in the game, and the `check()` item that verifies it; levels and actors; `adoptLights`, `adoptMaterials`; `setEnabled` before/after toggle and how to wire a key to it; the `post: 'node'` stage list and `outputColorTransform = false`; `npx directed-lighting check`.
 - Produces: `llms.txt` per the llms.txt convention: one-line summary, then links to `INTEGRATION.md`, `README.md`, `types/index.d.ts`.
 
 - [ ] **Step 1: Write the failing test**
@@ -675,7 +675,7 @@ it('ships the agent guide in the package', () => {
   const pkg = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8'));
   expect(pkg.files).toEqual(expect.arrayContaining(['INTEGRATION.md', 'llms.txt']));
   const guide = readFileSync(join(PKG_ROOT, 'INTEGRATION.md'), 'utf8');
-  for (const term of ["sun: 'drive'", "post: 'node'", 'overhaul', 'rig.check()', 'setEnabled', 'github:idnn-productions/directed-lighting#']) expect(guide).toContain(term);
+  for (const term of ["sun: 'drive'", "post: 'node'", 'overhaul', 'rig.check()', 'setEnabled', 'github:directed-games/directed-lighting#']) expect(guide).toContain(term);
 });
 ```
 

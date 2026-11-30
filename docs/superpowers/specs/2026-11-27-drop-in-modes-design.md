@@ -159,7 +159,7 @@ Warnings and thrown errors elsewhere in the kit follow the same rule: name the p
 - Written for an agent: numbered steps, the exact call for each, what it changes in the game, and how to verify it with `rig.check()`.
 - The recommended workflow it describes:
   1. Create a git worktree in the host game.
-  2. Install the kit, from npm or from GitHub: `npm install github:idnn-productions/directed-lighting#<tag>`. Pin a tag or commit.
+  2. Install the kit, from npm or from GitHub: `npm install github:directed-games/directed-lighting#<tag>`. Pin a tag or commit.
   3. Integrate coexist mode and run `rig.check()` until it passes.
   4. Run the game's dev server and send the person the URL to review in the browser, with the before/after toggle.
   5. Offer take-over steps one at a time, reviewing each the same way.
