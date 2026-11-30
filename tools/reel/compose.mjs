@@ -4,9 +4,10 @@
 import { createServer } from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { extname, join, resolve, dirname } from 'node:path';
+import { extname, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { resolveServedPath } from './servePath.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -18,9 +19,9 @@ const range = opt('--frames');
 
 const TYPES = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.jpg': 'image/jpeg' };
 const server = createServer(async (req, res) => {
-  const url = decodeURIComponent(req.url.split('?')[0]);
-  const file = url.startsWith('/plates/') ? join(resolve(plates), url.slice(8)) : join(HERE, url === '/' ? 'compose.html' : url);
+  const file = resolveServedPath(req.url, { here: HERE, plates });
   try {
+    if (!file) throw new Error('outside the served folders');
     const body = await readFile(file);
     res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
     res.end(body);

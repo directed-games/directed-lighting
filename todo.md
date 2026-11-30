@@ -28,4 +28,4 @@ Target Three.js r187 with WebGPU. Use one repeatable walk from a sunlit street i
 
 ## 5. Housekeeping
 
-- [ ] Close the path traversal in the reel compositor's local file server (`tools/reel/compose.mjs:21`). It joins the decoded request path onto the plates folder or the tool folder without checking the result stays inside, so `/plates/../../…` reads any file the user can. Exposure is small (it binds `127.0.0.1` on a random port, runs only while compositing, and `tools/` is not in the published package), but any local process can use it while it runs. Fix: `resolve()` the candidate against its root and return 404 unless it starts with `root + path.sep`; reject a decoded path containing a NUL byte.
+- [x] Close the path traversal in the reel compositor's local file server. (`tools/reel/servePath.mjs` `resolveServedPath` resolves each request against the plates folder or the tool folder and refuses anything that leaves it, a NUL byte, or a malformed escape; `tools/reel/compose.mjs` answers 404 for those. Covered by `tests/reel.test.js`.)
