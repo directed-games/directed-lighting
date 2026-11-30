@@ -12,8 +12,9 @@ const hhmm = (h) => {
 
 /** Shot lengths in seconds; must match tools/reel/shots.mjs. */
 export const SHOT_SECONDS = {
-  storm: 8, timeofday: 8, weather: 6, looks: 8, pathtrace: 5, bloom: 4.5, reflections: 5, stack: 5.5,
-  breather: 3.5, dof: 4.5, aa: 4, film: 4.5, ticker: 7, tiers: 5, dropin: 6, diagnostics: 4.5, endplate: 9,
+  shaft: 10, sunset: 7, nightfall: 8, storm: 8, timeofday: 8, weather: 6, looks: 8,
+  godrays: 5.5, pathtrace: 5, bloom: 4.5, reflections: 5, stack: 5.5, dof: 4.5, aa: 4, film: 4.5, ticker: 7,
+  tiers: 5, dropin: 6, diagnostics: 4.5, endplate: 9,
 };
 
 const LOOK_IDS = ['golden-hour', 'noir-chiaroscuro', 'anime-cel-bright', 'bioluminescent-twilight'];
@@ -24,7 +25,28 @@ const LOOK_NAMES = { 'golden-hour': 'Golden Hour', 'noir-chiaroscuro': 'Noir Chi
  * whole shot), so a trimmed segment still labels exactly what the plate shows.
  */
 export const OVERLAYS = {
-  storm: { kind: 'live', title: true, live: (u) => [{ label: 'Storm', value: u < 0.04 ? 'Off' : 'Rolling in', t: Math.min(1, Math.max(0, (u - 0.04) * 3)) }], liveFrom: 0.86 },
+  // The Room. `title` is the second the title card starts; the slider comes up once the card has gone.
+  // The hour formulas repeat the drivers in shots.mjs.
+  shaft: {
+    kind: 'live', title: 1.3, chapter: 'Live lighting',
+    live: (u) => { const k = 1 - Math.pow(1 - u, 1.6); return [{ label: 'Time of day', value: hhmm(15.5 + k * 1.8), t: k }]; },
+    caption: 'Volumetric god rays, raymarched through the sun\u2019s shadow map.',
+  },
+  sunset: {
+    kind: 'live', chapter: 'Live lighting',
+    live: (u) => [{ label: 'Time of day', value: hhmm(16.65 + u * 0.67), t: u }],
+    caption: 'Shafts, shadows, bounce light and exposure follow the sun. No reloads.',
+  },
+  nightfall: {
+    kind: 'live', chapter: 'Live lighting',
+    live: (u) => { const k = sine(Math.min(1, u * 1.12)); return [{ label: 'Time of day', value: hhmm(18.1 + k * 3.4), t: k }]; },
+    caption: 'After sundown the practicals take over: IES desk lamp, oil flame, moonlight.',
+  },
+  storm: {
+    kind: 'live', chapter: 'Live lighting',
+    live: (u) => [{ label: 'Storm', value: u < 0.04 ? 'Off' : 'Rolling in', t: Math.min(1, Math.max(0, (u - 0.04) * 3)) }],
+    caption: 'Rain, wet surfaces, puddle ripples and lightning, switched on live.',
+  },
   timeofday: {
     kind: 'live', chapter: 'Live lighting',
     live: (u) => [{ label: 'Time of day', value: hhmm(16.6 + sine(u) * 8), t: sine(u) }],
@@ -53,6 +75,14 @@ export const OVERLAYS = {
     caption: '12 art-directed looks, from sunny-16 exteriors to cel and noir. Saved as JSON.',
   },
 
+  godrays: {
+    kind: 'wipe', chapter: 'The graphics menu', left: 'Off', right: 'On',
+    group: 'Atmosphere', rows: [
+      { label: 'Volumetric god rays', sub: 'Raymarched through the shadow map', a: 'Off', b: 'Shadow-map raymarched' },
+      { label: '3D volumetric fog', sub: 'Lit by the sun and the lamps', a: 'Off', b: 'Half resolution' },
+      { label: 'Airborne dust', a: 'Off', b: 'Full' },
+    ],
+  },
   pathtrace: {
     kind: 'wipe', chapter: 'The graphics menu', still: true,
     left: 'Real-time', right: 'Path-traced reference',
@@ -73,12 +103,9 @@ export const OVERLAYS = {
       { label: 'Ambient occlusion', sub: 'GTAO', a: 'Off', b: 'Full, temporal' },
       { label: 'Contact shadows', a: 'Off', b: 'Full resolution' },
       { label: 'Shadow map size', a: '1024', b: '4096' },
-      { label: 'Shadow cascades', a: 'One map', b: 'Three' },
-      { label: 'Volumetric god rays', a: 'Off', b: 'Screen-space' },
       { label: 'Sky specular', a: 'Off', b: 'On' },
     ],
   },
-  breather: { kind: 'plain' },
   dof: {
     kind: 'wipe', chapter: 'The graphics menu', left: 'Off', right: 'On',
     group: 'Post effects', rows: [{ label: 'Depth of field', sub: 'Bokeh. Focus is a live uniform.', a: 'Off', b: 'On' }],
@@ -94,8 +121,9 @@ export const OVERLAYS = {
   ticker: {
     kind: 'ticker', chapter: 'The graphics menu',
     rows: [
-      ['Atmosphere', 'Height fog', 'On'], ['Atmosphere', '3D volumetric fog', 'High resolution'], ['Atmosphere', 'Airborne dust', 'Full'], ['Atmosphere', 'Clouds', 'On'],
-      ['Lighting', 'Dynamic point light pool', '16'], ['Shadows', 'Shadow distance', '300 m'],
+      ['Atmosphere', 'Height fog', 'On'], ['Atmosphere', 'Clouds', 'On'],
+      ['Shadows', 'Shadow cascades', 'Four'], ['Shadows', 'Shadow distance', '300 m'],
+      ['Lighting', 'Hybrid BVH ray tracing', 'RT shadows + RTAO'], ['Lighting', 'Voxel GI (VXGI)', '128\u00b3 voxels'], ['Lighting', 'Dynamic point light pool', '16'],
       ['Textures and shaders', 'Anisotropic filtering', '16×'], ['Textures and shaders', 'Texture size', '2K'],
       ['Textures and shaders', 'Parallax occlusion', '16 steps'], ['Textures and shaders', 'Tiling break', 'On'], ['Detail', 'Wind animation', 'On'],
     ],
@@ -117,21 +145,26 @@ export const OVERLAYS = {
 
 const seg = (shot, inS = 0, outS = SHOT_SECONDS[shot], extra = {}) => ({ shot, in: inS, out: outS, ...extra });
 
+// `mix` cross-dissolves from the previous segment over that many seconds (the previous plate keeps playing
+// past its `out`, so its shot must be longer than the segment); `dipIn` dips through black at an act change.
 export const CUTS = {
   master: [
-    seg('storm'), seg('timeofday'), seg('weather'), seg('looks'),
-    seg('pathtrace', 0, 5, { dipIn: true }), seg('bloom'), seg('reflections'), seg('stack'), seg('breather'), seg('dof'), seg('aa'), seg('film'), seg('ticker'),
+    seg('shaft', 0, 9.5), seg('sunset', 0, 6.5, { mix: 0.5 }), seg('nightfall', 0, 8, { mix: 0.5 }),
+    seg('storm', 0, 8, { dipIn: true }), seg('timeofday'), seg('weather'), seg('looks'),
+    seg('godrays', 0, 5.5, { dipIn: true }), seg('pathtrace'), seg('reflections'), seg('bloom'), seg('stack'), seg('dof'), seg('aa'), seg('film'), seg('ticker'),
     seg('tiers', 0, 5, { dipIn: true }), seg('dropin'), seg('diagnostics'),
     seg('endplate', 0, 9, { dipIn: true }),
   ],
   x: [
-    seg('storm', 0, 7), seg('timeofday', 1.5, 7), seg('looks', 0, 6.5),
-    seg('pathtrace', 0, 4.5, { dipIn: true }), seg('bloom', 0, 4), seg('reflections', 0, 4.5), seg('stack', 0, 5), seg('dof', 0, 4),
+    seg('shaft', 0, 8.5), seg('sunset', 0.5, 5.5, { mix: 0.5 }), seg('nightfall', 1, 7, { mix: 0.5 }),
+    seg('storm', 0, 6, { dipIn: true }), seg('looks', 0, 6.5),
+    seg('godrays', 0, 5, { dipIn: true }), seg('reflections', 0, 4.5), seg('pathtrace', 0, 4.5),
     seg('tiers', 0, 4.5, { dipIn: true }), seg('dropin'),
     seg('endplate', 0, 6, { dipIn: true }),
   ],
   github: [
-    seg('storm', 1.2, 6.2), seg('timeofday', 2, 6), seg('bloom', 0.4, 4), seg('reflections', 0.4, 4.4), seg('dropin', 0.5, 5.5), seg('endplate', 0, 3.5, { short: true }),
+    seg('shaft', 0, 7), seg('sunset', 1, 5, { mix: 0.4 }), seg('nightfall', 2, 6.5, { mix: 0.4 }),
+    seg('storm', 1.2, 5.2), seg('reflections', 0.4, 4.4), seg('dropin', 0.5, 5.5), seg('endplate', 0, 3.5, { short: true }),
   ],
 };
 

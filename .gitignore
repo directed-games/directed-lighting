@@ -6,3 +6,4 @@ dist-demo/
 .DS_Store
 .claude/worktrees/
 demo/public/assets/
+media/

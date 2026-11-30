@@ -9,8 +9,18 @@ import { ROOM_CAMERAS } from '../../demo/scenes/theRoomLayout.js';
 export const FPS = 60;
 
 // The Room's shaft, desk and bounce cameras, with a short push-in where a shot dollies.
-const { shaft: SHAFT, desk: DESK, bounce: BOUNCE } = ROOM_CAMERAS;
+const { shaft: SHAFT, desk: DESK } = ROOM_CAMERAS;
 const push = (cam, k) => ({ pos: cam.pos.map((v, i) => v + (cam.target[i] - v) * k), target: cam.target });
+
+// The Room, shot against the light. Its stock cameras see the window beam side-on; god rays are
+// raymarched through the sun's shadow map and read strongest looking toward the window.
+// CROSS: from the door side, the beam crossing the frame with the mullion bars' shadows in the air.
+// INTO: from the east wall, straight at the window, the bust in silhouette.
+const CROSS = { pos: [0.9, 1.55, 3.1], target: [-1.0, 1.4, -1.0] };
+const CROSS_IN = { pos: [0.1, 1.45, 2.2], target: [-1.1, 1.4, -1.0] };
+const INTO = { pos: [2.3, 1.1, -1.1], target: [-2.5, 1.9, -0.7] };
+const INTO_IN = { pos: [1.3, 1.15, -1.0], target: [-2.5, 1.95, -0.7] };
+const ROOM_Q = { scene: 'the-room' };
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const lerp3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
@@ -44,7 +54,69 @@ const HQ = { quality: 'high', scale: '1', 'g.ao': 'full-16-samples-temporal' };
 function setHourOnce(api, a) { api.daylight.setHour(a.hour); }
 
 export const SHOTS = [
-  // I. Hook — storm rolls into the neon alley.
+  // I. Hook — The Room. The sun moves, so the shaft swings through the dust and the patch crosses the floor.
+  // The scene's god rays run at strength 0.5; the reel sets the same live uniform to 0.85. Bounce is
+  // re-baked every few frames (the demo's scheduler re-bakes every 2 s while the hour moves, which pops).
+  {
+    id: 'shaft',
+    seconds: 10,
+    sides: { main: { ...HQ, ...ROOM_Q } },
+    cam: dolly({ ...CROSS, fov: 36 }, { ...CROSS_IN, fov: 36 }, { curve: (t) => t }),
+    setup: (api) => {
+      api.tour.stop();
+      api.daylight.setHour(15.5);
+      if (api.bounce) api.bounce.force(15.5);
+      if (api.post.godrays) api.post.godrays.strength.value = 0.85;
+      const m = api.post.exposureMeter; if (m && m.enabled) m.notifyCut();
+    },
+    drive: (api, { u, f }) => {
+      const h = 15.5 + (1 - Math.pow(1 - u, 1.6)) * 1.8; // moving from the first frame, settling at 17:18
+      api.daylight.setHour(h, { refreshEnv: f % 6 === 0 });
+      if (api.bounce && f >= 0 && f % 3 === 0) api.bounce.force(h);
+    },
+  },
+  {
+    id: 'sunset',
+    seconds: 7,
+    sides: { main: { ...HQ, ...ROOM_Q } },
+    cam: dolly({ ...INTO, fov: 40 }, { ...INTO_IN, fov: 38 }, { curve: (t) => t }),
+    setup: (api) => {
+      api.tour.stop();
+      api.daylight.setHour(16.65);
+      if (api.bounce) api.bounce.force(16.65);
+      if (api.post.godrays) api.post.godrays.strength.value = 0.85;
+      const m = api.post.exposureMeter; if (m && m.enabled) m.notifyCut();
+    },
+    drive: (api, { u, f }) => {
+      // Stops at 17:19: later the sun is level with the window head and the shaft breaks into wedges.
+      const h = 16.65 + u * 0.67;
+      api.daylight.setHour(h, { refreshEnv: f % 6 === 0 });
+      if (api.bounce && f >= 0 && f % 3 === 0) api.bounce.force(h);
+    },
+  },
+  {
+    id: 'nightfall',
+    seconds: 8,
+    sides: { main: { ...HQ, ...ROOM_Q } },
+    cam: dolly({ ...SHAFT, fov: 40 }, { ...push(SHAFT, 0.22), fov: 38 }, { curve: (t) => t }),
+    setup: (api) => {
+      api.tour.stop();
+      api.daylight.setHour(18.1);
+      if (api.bounce) api.bounce.force(18.1);
+      if (api.post.godrays) api.post.godrays.strength.value = 0.85;
+      const m = api.post.exposureMeter; if (m && m.enabled) m.notifyCut();
+    },
+    drive: (api, { u, f }) => {
+      const k = 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, u * 1.12));
+      // Starts after sundown: the kit hands the key light from sun to moon in one frame when the sun
+      // crosses the horizon (about 17:55 here), which reads as a pop inside a continuous shot.
+      const h = 18.1 + k * 3.4;
+      api.daylight.setHour(h, { refreshEnv: f % 6 === 0 });
+      if (api.bounce && f >= 0 && f % 3 === 0) api.bounce.force(h);
+    },
+  },
+
+  // II. Live lighting, on the other sets.
   {
     id: 'storm',
     seconds: 8,
@@ -60,7 +132,6 @@ export const SHOTS = [
     drive: (api, { f }) => { if (f === 18) api.storm.setEnabled(true); },
   },
 
-  // II. Live lighting.
   {
     id: 'timeofday',
     seconds: 8,
@@ -94,13 +165,32 @@ export const SHOTS = [
   {
     id: 'looks',
     seconds: 8,
-    sides: { main: { ...HQ, scene: 'the-room' } },
-    cam: dolly({ ...SHAFT, fov: 40 }, { ...push(SHAFT, 0.2), fov: 38 }),
+    sides: { main: { ...HQ, scene: 'gallery' } },
+    cam: dolly(
+      { pos: [-4.2, 2.2, 5.4], target: [-0.6, 1.45, -2.4], fov: 40 },
+      { pos: [-3.2, 2.1, 4.0], target: [-0.4, 1.45, -2.4], fov: 40 },
+    ),
     looks: ['golden-hour', 'noir-chiaroscuro', 'anime-cel-bright', 'bioluminescent-twilight'],
     // drive is generated by capture.mjs from `looks` (blended presets are computed in Node).
   },
 
   // III. The graphics menu — wipes, ordered by measured strength (tools/reel/find.mjs).
+  {
+    id: 'godrays',
+    seconds: 5.5,
+    sides: {
+      A: { ...HQ, ...ROOM_Q, 'g.godrays': 'off', 'g.volumetricFog': 'off', 'g.dust': 'off' },
+      B: { ...HQ, ...ROOM_Q },
+    },
+    cam: dolly({ ...CROSS_IN, fov: 36 }, { ...CROSS, fov: 36 }),
+    setup: (api) => {
+      api.tour.stop();
+      api.daylight.setHour(16.45);
+      if (api.bounce) api.bounce.force(16.45);
+      if (api.post.godrays) api.post.godrays.strength.value = 0.85;
+      const m = api.post.exposureMeter; if (m && m.enabled) m.notifyCut();
+    },
+  },
   {
     id: 'pathtrace',
     seconds: 5,
@@ -143,25 +233,17 @@ export const SHOTS = [
     id: 'stack',
     seconds: 5.5,
     sides: {
-      A: { ...HQ, scene: 'the-room', 'g.ssgi': 'off', 'g.ao': 'off', 'g.contact': 'off', 'g.shadowMap': '1024', 'g.cascades': 'one-map', 'g.shadowFar': '300-m', 'g.godrays': 'off', 'g.skySpecular': 'off' },
-      B: { ...HQ, scene: 'the-room', 'g.ssgi': 'full-resolution', 'g.ao': 'full-16-samples-temporal', 'g.contact': 'full-resolution', 'g.shadowMap': '4096', 'g.cascades': 'three-cascades', 'g.godrays': 'screen-space-shafts', 'g.skySpecular': 'on' },
+      A: { ...HQ, ...ROOM_Q, 'g.ssgi': 'off', 'g.ao': 'off', 'g.contact': 'off', 'g.shadowMap': '1024', 'g.skySpecular': 'off' },
+      B: { ...HQ, ...ROOM_Q, 'g.ssgi': 'full-resolution', 'g.ao': 'full-16-samples-temporal', 'g.contact': 'full-resolution', 'g.shadowMap': '4096', 'g.skySpecular': 'on' },
     },
-    cam: dolly({ ...SHAFT, fov: 38 }, { ...push(SHAFT, 0.15), fov: 38 }),
-    setup: (api) => { api.daylight.setHour(17.2); },
-  },
-  {
-    id: 'breather',
-    seconds: 3.5,
-    sides: { main: { ...HQ, scene: 'neon-alley', 'g.ssr': 'stochastic-ggx-denoise', 'g.reflect': 'full-resolution' } },
-    cam: dolly(
-      { pos: [0.4, 1.7, 12.8], target: [0.0, 2.1, -8.0], fov: 30 },
-      { pos: [0.3, 1.75, 10.6], target: [0.0, 2.15, -8.0], fov: 30 },
-    ),
+    // Close on the desk: contact shadows and occlusion under the brass, bounce in the creases.
+    cam: dolly({ pos: [1.95, 1.42, -1.0], target: [0.6, 0.85, -2.9], fov: 32 }, { ...DESK, fov: 32 }),
     setup: (api) => {
-      api.daylight.setHour(0.4); api.storm.setEnabled(true);
-      const d = api.scene.getObjectByName('alley-drone'); if (d) d.visible = false;
+      api.tour.stop();
+      api.daylight.setHour(16.5);
+      if (api.bounce) api.bounce.force(16.5);
+      const m = api.post.exposureMeter; if (m && m.enabled) m.notifyCut();
     },
-    prewarm: 300,
   },
   {
     id: 'dof',
@@ -213,9 +295,9 @@ export const SHOTS = [
   {
     id: 'ticker',
     seconds: 7,
-    sides: { main: { ...HQ, scene: 'the-room' } },
-    cam: dolly({ ...DESK, fov: 32 }, { ...BOUNCE, fov: 34 }),
-    setup: (api) => { api.daylight.setHour(17.9); },
+    sides: { main: { ...HQ, scene: 'field-glb' } },
+    cam: arc({ center: [-1.0, 1.0, -1.0], radius: 7.1, height: 1.6, from: 30, to: 54, fov: 38 }),
+    setup: (api) => { api.daylight.setHour(17.0); },
   },
 
   // IV. Built to ship.
@@ -273,16 +355,16 @@ export const SHOTS = [
   {
     id: 'endplate',
     seconds: 9,
-    sides: { main: { ...HQ, scene: 'neon-alley', 'g.ssr': 'stochastic-ggx-denoise', 'g.reflect': 'full-resolution' } },
-    cam: dolly(
-      { pos: [0.4, 1.6, 9.0], target: [0.0, 2.6, -8.0], fov: 32 },
-      { pos: [0.4, 1.62, 8.2], target: [0.0, 2.65, -8.0], fov: 32 },
-    ),
+    sides: { main: { ...HQ, ...ROOM_Q } },
+    cam: dolly({ ...INTO_IN, fov: 38 }, { pos: [0.9, 1.18, -0.95], target: [-2.5, 1.95, -0.7], fov: 38 }, { curve: (t) => t }),
     setup: (api) => {
-      api.daylight.setHour(0.4); api.storm.setEnabled(true);
-      const d = api.scene.getObjectByName('alley-drone'); if (d) d.visible = false;
+      api.tour.stop();
+      api.daylight.setHour(17.3);
+      if (api.bounce) api.bounce.force(17.3);
+      if (api.post.godrays) api.post.godrays.strength.value = 0.85;
+      const m = api.post.exposureMeter; if (m && m.enabled) m.notifyCut();
     },
-    prewarm: 300,
+    prewarm: 240,
   },
 ];
 

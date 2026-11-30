@@ -11,8 +11,9 @@ import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-export const W = 1920;
-export const H = 1080;
+// REEL_W / REEL_H shrink the plates for quick motion previews; the compositor expects 1920x1080.
+export const W = Number(process.env.REEL_W) || 1920;
+export const H = Number(process.env.REEL_H) || 1080;
 
 const VIRTUAL_TIME = `(() => {
   let now = 0, id = 0;
@@ -97,7 +98,13 @@ export async function openShot(path, query, { ready = '__directedLighting', widt
   const qs = new URLSearchParams(query).toString();
   await page.goto(`${origin}${path}${qs ? `?${qs}` : ''}`);
   await page.addStyleTag({ content: CLEAN_CSS });
-  await page.waitForFunction((k) => !!window[k] || /Failed/.test(document.getElementById('status')?.textContent || ''), ready, { timeout: 90_000, polling: 250 });
+  // Startup may wait on an animation frame before the API is published (The Room yields one before its
+  // bounce bake). Nothing else ticks the virtual clock during load, so pump it without advancing time.
+  await page.waitForFunction((k) => {
+    if (window[k] || /Failed/.test(document.getElementById('status')?.textContent || '')) return true;
+    window.__vt.tick(0);
+    return false;
+  }, ready, { timeout: 90_000, polling: 250 });
   const failed = await page.evaluate(() => document.getElementById('status')?.textContent || '');
   if (/Failed/.test(failed)) throw new Error(`${path}: ${failed}`);
 

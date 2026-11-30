@@ -157,7 +157,7 @@ Timings are targets for the master; ± 1 s per shot is the builder's call.
 
 ### V. End card — 1:36–1:44
 21. The full options screen (29 rows, 7 groups) over a dimmed hero plate; `npm i directed-lighting`,
-    three.js r187 · WebGPU · MIT, github.com/idnn-productions/directed-lighting.
+    three.js r187 · WebGPU · MIT, github.com/directed-games/directed-lighting.
 
 ## Coverage — every `SETTINGS` row
 

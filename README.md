@@ -2,6 +2,8 @@
 
 Complete standalone WebGPU lighting, global illumination, hybrid BVH ray tracing, GPU lightmapping, photometric IES/Projector lights, volumetrics, look presets, diagnostics, post-processing, and TSL shader pack (`three@0.187.x`, `three/webgpu` + `three/tsl`).
 
+![Raymarched god rays in The Room](docs/images/the-room-godrays.jpg)
+
 **For AI agents:** integrating the kit into a game? Read [INTEGRATION.md](INTEGRATION.md) (shipped in the package at `node_modules/directed-lighting/INTEGRATION.md`). It has the install, the review workflow, every option and what each `rig.check()` item means. [llms.txt](llms.txt) indexes the docs.
 
 ## Install
@@ -72,6 +74,10 @@ Then run `rig.check()` and apply each `fix` until `ok` is true. Options (`sun`, 
   - `createSky`, `createDust`, `createDaylight`, `createWeather`, `createVolumetricFogVolume`, `createVolumetricPass`, `createGodraysEffect`, `createScreenSpaceGodrays`.
   - `createPost`, `displayOf`, `createColorGradeUniforms`, `applyLiveColorGrade`, `parseCubeLUT`, `createAutoExposure`, `createReflection`, `createControls` (`F2`).
   - `directed-lighting/shaders`: `SkyReflection`, `applyBakedLight`, `createLayeredSurfaceMaterial`, `createEmissiveMaterial`, `createFoliageMaterial`, `createSpills`, `createWaterMaterial`, `createGlassMaterial`, `createSubsurfaceMaterial`.
+
+## Looking for Collaborators
+
+We are looking for collaborators! If you're interested in contributing to WebGPU lighting, GI, shaders, or demo scenes for Three.js, reach out on X at [x.com/jgrebski](https://x.com/jgrebski).
 
 ## License & Contributing
 

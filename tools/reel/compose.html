@@ -304,7 +304,7 @@ function endCard(t, short) {
   text('$', lx + 26, py + 42, { font: `500 28px ${MONO}`, color: AMBER, alpha: a3 });
   text(cmd.slice(0), lx + 52, py + 42, { font: `500 28px ${MONO}`, alpha: a3 });
   caps('WebGPU  ·  three.js r187  ·  MIT', lx, py + 116, 16, AMBER, a3);
-  text('github.com/idnn-productions/directed-lighting', lx, py + 158, { font: `500 26px ${SANS}`, alpha: a3 });
+  text('github.com/directed-games/directed-lighting', lx, py + 158, { font: `500 26px ${SANS}`, alpha: a3 });
   if (short) return;
   // the full options screen
   const groups = [
@@ -379,22 +379,33 @@ async function renderFrame(i) {
     await drawPlate(s.shot, side, plateF);
   }
 
+  // cross-dissolve: the previous segment's plate keeps playing over this one and fades out
+  const prev = SEGS[segIdx - 1];
+  if (s.mix && prev && tSeg < s.mix && OVERLAYS[prev.shot].kind === 'live') {
+    const prevFrames = Math.round(SHOT_SECONDS[prev.shot] * FPS);
+    const pf = Math.min(prevFrames - 1, Math.round(prev.out * FPS) + local);
+    ctx.save();
+    ctx.globalAlpha = 1 - smooth(0, s.mix, tSeg);
+    await drawPlate(prev.shot, 'main', pf);
+    ctx.restore();
+  }
+
   // subtle lens vignette for a filmic frame
   const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.55, W / 2, H / 2, H * 1.05);
   vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.28)');
   ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
 
   // overlays
-  const showBug = !(s.shot === 'storm' && ushot < 0.86) && o.kind !== 'end' && o.kind !== 'plain';
-  if (showBug) bug(o.chapter, ov);
+  // A shot with a title card holds its bug and slider back until the card has gone (the card runs 4.9 s).
+  const tShot = plateF / FPS;
+  const afterTitle = o.title != null ? smooth(o.title + 4.7, o.title + 5.3, tShot) : 1;
+  const showBug = o.kind !== 'end' && o.kind !== 'plain';
+  if (showBug) bug(o.chapter, ov * afterTitle);
 
   if (o.kind === 'live') {
-    if (s.shot === 'storm') {
-      titleCard(ushot * SHOT_SECONDS.storm - 2.55);
-    } else {
-      liveTag(ov);
-      sliders(o.live(ushot), o.caption, ov);
-    }
+    if (o.title != null) titleCard(tShot - o.title);
+    liveTag(ov * afterTitle);
+    sliders(o.live(ushot), o.caption, ov * afterTitle);
   } else if (o.kind === 'wipe') {
     const x = wipeX(useg);
     wipeLine(x, 1);
