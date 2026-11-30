@@ -22,6 +22,7 @@ export {
   parallaxOcclusion,
   tilingBreakRead,
   stackCompressedTextures,
+  stackTextures,
   createEmissiveMaterial,
   createLayeredSurfaceMaterial,
   specularOcclusion,

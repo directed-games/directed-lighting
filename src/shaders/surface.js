@@ -198,6 +198,75 @@ export function stackCompressedTextures(textures, name = 'stacked-array') {
   return t;
 }
 
+/** Pixel data of an uncompressed texture: its typed array, or a 2D read-back of a canvas or image. */
+function pixelsOf(t) {
+  const img = t && t.image;
+  if (!img || !img.width || !img.height) return null;
+  if (img.data && img.data.length) return img.data;
+  try {
+    if (typeof img.getContext === 'function') {
+      const c2d = img.getContext('2d');
+      return c2d ? c2d.getImageData(0, 0, img.width, img.height).data : null;
+    }
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const c2d = new OffscreenCanvas(img.width, img.height).getContext('2d');
+      c2d.drawImage(img, 0, 0);
+      return c2d.getImageData(0, 0, img.width, img.height).data;
+    }
+  } catch {
+    // A tainted or unreadable source cannot be stacked; the caller keeps the separate textures.
+  }
+  return null;
+}
+
+/**
+ * Packs matching uncompressed textures (data, canvas or image; same size, format, type, colour space
+ * and flipY) into one `THREE.DataArrayTexture`, so a shader reads all of them through a single
+ * sampler with `texture(array, uv).depth(layer)`. Layer `i` is `textures[i]`. Returns null if the
+ * textures are incompatible or their pixels cannot be read. For compressed textures use
+ * `stackCompressedTextures`. The originals are copied, not consumed.
+ *
+ * Mipmaps: three r187's WebGPU backend generates the chain per array layer
+ * (`WebGPUTexturePassUtils.generateMipmaps` loops `depthOrArrayLayers`), so `generateMipmaps` is
+ * carried over from the first texture and the helper builds no mip data itself.
+ */
+export function stackTextures(textures, name = 'stacked-array') {
+  if (!textures || !textures.length) return null;
+  const a = textures[0];
+  if (!a || !a.isTexture || a.isCompressedTexture) return null;
+  const first = pixelsOf(a);
+  if (!first) return null;
+  const { width, height } = a.image;
+  const layers = [first];
+  for (let i = 1; i < textures.length; i++) {
+    const t = textures[i];
+    if (!t || !t.isTexture || t.isCompressedTexture) return null;
+    if (t.image.width !== width || t.image.height !== height) return null;
+    if (t.format !== a.format || t.type !== a.type || t.colorSpace !== a.colorSpace || t.flipY !== a.flipY) return null;
+    const data = pixelsOf(t);
+    if (!data || data.length !== first.length || data.constructor !== first.constructor) return null;
+    layers.push(data);
+  }
+  const data = new first.constructor(first.length * layers.length);
+  layers.forEach((layer, i) => data.set(layer, i * first.length));
+
+  const t = new THREE.DataArrayTexture(data, width, height, layers.length);
+  t.name = name;
+  t.format = a.format;
+  t.type = a.type;
+  t.colorSpace = a.colorSpace;
+  t.flipY = a.flipY;
+  t.wrapS = a.wrapS;
+  t.wrapT = a.wrapT;
+  t.minFilter = a.minFilter;
+  t.magFilter = a.magFilter;
+  t.anisotropy = a.anisotropy;
+  t.generateMipmaps = a.generateMipmaps;
+  t.premultiplyAlpha = a.premultiplyAlpha;
+  t.needsUpdate = true;
+  return t;
+}
+
 /**
  * Hot-core emissive PBR material (white-hot center facing camera, saturated color at grazing rim).
  * Scales with `context.surface.neon` and optionally switches off in daylight when `nightOnly: true`.

@@ -9,6 +9,7 @@ import {
   QUALITY_PRESETS,
   SETTINGS,
   withSettings,
+  stackTextures,
 } from '../src/index.js';
 
 function makeStubRenderer({ webgpu = true } = {}) {
@@ -98,5 +99,30 @@ describe('VXGI composite', () => {
     for (const [, patch] of SETTINGS.find((s) => s.key === 'vxgi').options) {
       if (patch.vxgi) expect(patch.vxgi.intensity).toBeLessThanOrEqual(1.1);
     }
+  });
+});
+
+describe('stackTextures', () => {
+  const tex = (size, fill, colorSpace = THREE.NoColorSpace) => {
+    const t = new THREE.DataTexture(new Uint8Array(size * size * 4).fill(fill), size, size);
+    t.colorSpace = colorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+    return t;
+  };
+  it('stacks matching textures in order', () => {
+    const arr = stackTextures([tex(4, 10), tex(4, 200)], 'pair');
+    expect(arr.isDataArrayTexture).toBe(true);
+    expect(arr.name).toBe('pair');
+    expect(arr.image.width).toBe(4);
+    expect(arr.image.depth).toBe(2);
+    expect(arr.image.data[0]).toBe(10);
+    expect(arr.image.data[4 * 4 * 4]).toBe(200);
+    expect(arr.wrapS).toBe(THREE.RepeatWrapping);
+    expect(arr.anisotropy).toBe(4);
+  });
+  it('returns null for mismatched size, colour space, compressed input, or an empty list', () => {
+    expect(stackTextures([tex(4, 1), tex(8, 1)])).toBeNull();
+    expect(stackTextures([tex(4, 1), tex(4, 1, THREE.SRGBColorSpace)])).toBeNull();
+    expect(stackTextures([new THREE.CompressedTexture([], 4, 4), tex(4, 1)])).toBeNull();
+    expect(stackTextures([])).toBeNull();
   });
 });
