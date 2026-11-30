@@ -1,3 +1,4 @@
+// Historical scouting script, written against the retired Cathedral scene; it will not reproduce (scene: 'cathedral' now resolves to The Room).
 // Round 2: god rays aimed at the sun, shadow quality where shadows carry detail, DOF with a tight focal
 // range, AO + contact as one "Shadows & occlusion" read.
 const HQ = { quality: 'high', scale: '1', 'g.ao': 'full-16-samples-temporal' };

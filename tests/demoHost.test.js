@@ -8,6 +8,8 @@ import { createBounceScheduler } from '../demo/host/bounce.js';
 import { applyVolumeSample } from '../demo/host/volumes.js';
 import { createLightingContext } from '../src/index.js';
 import { THE_ROOM_META } from '../demo/scenes/theRoom.js';
+import { ROOM_KEY_OVERRIDES } from '../demo/scenes/theRoomLayout.js';
+import { DAY } from '../src/index.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../demo/assets.manifest.json', import.meta.url), 'utf8'));
 
@@ -76,6 +78,10 @@ describe('demo volume effects', () => {
   const q = (s) => new URLSearchParams(s);
   it('treats exposureMeter: { enabled: false } as off', () => {
     expect(resolveSceneOptions({ exposureMeter: { enabled: false, maxGain: 3 } }, QUALITY_PRESETS.high, q('')).exposureMeter).toBeNull();
+  });
+  it('pins every Room day-key override to an hour DAY.keys has (an unmatched one is dropped silently)', () => {
+    const hours = DAY.keys.map((k) => k.hour);
+    for (const h of Object.keys(ROOM_KEY_OVERRIDES).map(Number)) expect(hours).toContain(h);
   });
   it('asks The Room for the meter and volume effects', () => {
     expect(THE_ROOM_META.exposureMeter).toEqual({ minGain: 0.35, maxGain: 3.0, targetLuma: 0.12 });

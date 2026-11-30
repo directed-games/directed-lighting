@@ -1,3 +1,4 @@
+// Historical scouting script, written against the retired Cathedral scene; it will not reproduce (scene: 'cathedral' now resolves to The Room).
 // Round 1: find the frames where GI, AO, ray tracing, shadows, DOF and god rays read.
 const HQ = { quality: 'high', scale: '1', 'g.ao': 'full-16-samples-temporal' };
 const nave = { pos: [0.0, 2.1, 12.0], target: [0.0, 2.9, -10.0], fov: 40 };

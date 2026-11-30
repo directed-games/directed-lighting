@@ -20,7 +20,7 @@ async function shoot(query) {
 }
 
 test('raymarched god rays render without error and are not black', async () => {
-  const q = 'scene=the-room&quality=high';
+  const q = 'scene=the-room&quality=high&meter=0';
   const screen = await shoot(`${q}&g.godrays=screen-space-shafts`);
   const shadow = await shoot(`${q}&g.godrays=shadow-map-raymarched`);
   try {
@@ -34,7 +34,7 @@ test('raymarched god rays render without error and are not black', async () => {
 });
 
 test('raymarched god rays fall back to screen-space shafts under a cascaded sun', async () => {
-  const s = await shoot('scene=the-room&quality=high&g.cascades=two-cascades&g.godrays=shadow-map-raymarched');
+  const s = await shoot('scene=the-room&quality=high&meter=0&g.cascades=two-cascades&g.godrays=shadow-map-raymarched');
   try {
     assert.deepEqual(s.problems(), []);
     assert.equal(await s.page.evaluate(() => !!window.__directedLighting.post.godrays.godraysNode), false);
@@ -66,7 +66,7 @@ for (const extra of ['', '&g.ao=off']) {
 }
 
 test('raymarched god rays add nothing at night, when the sun is not shown', async () => {
-  const q = 'scene=the-room&quality=high&time=1';
+  const q = 'scene=the-room&quality=high&meter=0&time=1';
   const off = await shoot(`${q}&g.godrays=off`);
   const shadow = await shoot(`${q}&g.godrays=shadow-map-raymarched`);
   try {

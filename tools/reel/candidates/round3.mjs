@@ -1,3 +1,4 @@
+// Historical scouting script, written against the retired Cathedral scene; it will not reproduce (scene: 'cathedral' now resolves to The Room).
 // Round 3: the cumulative "lighting stack" wipe, reflections and film without the drone.
 const base = { quality: 'high', scale: '1' };
 const stackOff = { 'g.ssgi': 'off', 'g.ao': 'off', 'g.contact': 'off', 'g.shadowMap': '1024', 'g.cascades': 'one-map', 'g.shadowFar': '300-m', 'g.godrays': 'off', 'g.skySpecular': 'off' };
