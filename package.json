@@ -5,11 +5,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/idnn-productions/directed-lighting.git"
+    "url": "git+https://github.com/directed-games/directed-lighting.git"
   },
-  "homepage": "https://github.com/idnn-productions/directed-lighting#readme",
+  "homepage": "https://github.com/directed-games/directed-lighting#readme",
   "bugs": {
-    "url": "https://github.com/idnn-productions/directed-lighting/issues"
+    "url": "https://github.com/directed-games/directed-lighting/issues"
   },
   "type": "module",
   "main": "./src/index.js",

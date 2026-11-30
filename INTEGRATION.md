@@ -32,12 +32,12 @@ Install from GitHub. The package is not on npm yet, so do not run `npm install d
 Pin a commit, never a branch. Get the latest commit SHA, then install it:
 
 ```sh
-git ls-remote https://github.com/idnn-productions/directed-lighting HEAD
+git ls-remote https://github.com/directed-games/directed-lighting HEAD
 # prints "<sha>	HEAD"
-npm install github:idnn-productions/directed-lighting#<sha>
+npm install github:directed-games/directed-lighting#<sha>
 ```
 
-Once the repository has release tags, pin a tag instead: `npm install github:idnn-productions/directed-lighting#<tag>` (list them with `git ls-remote --tags https://github.com/idnn-productions/directed-lighting`). Once the package is published on npm, `npm install directed-lighting` also works.
+Once the repository has release tags, pin a tag instead: `npm install github:directed-games/directed-lighting#<tag>` (list them with `git ls-remote --tags https://github.com/directed-games/directed-lighting`). Once the package is published on npm, `npm install directed-lighting` also works.
 
 The package ships its source with no build step, so a git install works as is. After installing, this guide is at `node_modules/directed-lighting/INTEGRATION.md` and the types are at `node_modules/directed-lighting/types/index.d.ts`.
 
