@@ -49,7 +49,7 @@ export async function stopHarness() {
  * deprecation warning, and waits until `window[ready]` is set. The demo's index page reports a failed
  * start in `#status`; any page fails fast on an uncaught exception before it is ready.
  */
-export async function openPage(path, query = '', { ready = '__directedLighting' } = {}) {
+export async function openPage(path, query = '', { ready = '__directedLighting', beforeLoad } = {}) {
   const page = await browser.newPage({ viewport: { width: 960, height: 600 } });
   const problems = [];
   let failStart;
@@ -70,6 +70,7 @@ export async function openPage(path, query = '', { ready = '__directedLighting' 
     if (r.status() >= 400 && !r.url().endsWith('/favicon.ico')) problems.push(`HTTP ${r.status()} ${r.url()}`);
   });
   try {
+    if (beforeLoad) await beforeLoad(page);
     await page.goto(`${origin}${path}${query ? `?${query}` : ''}`);
     assert.ok(await page.evaluate(() => !!navigator.gpu), 'this Chrome has no WebGPU (navigator.gpu is missing)');
     const started = page.waitForFunction(

@@ -8,6 +8,7 @@
 // - Drag-and-drop local `.glb`/`.gltf` models and `.hdr`/`.exr` skyboxes
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   createLightingContext,
   createRenderer,
@@ -46,6 +47,8 @@ import {
   setWind,
 } from '../src/index.js';
 import { SCENES, resolveScene } from './scenes/index.js';
+import { createAssetLoader } from './assets.js';
+import assetManifest from './assets.manifest.json';
 
 const query = new URLSearchParams(location.search);
 const status = document.getElementById('status');
@@ -147,7 +150,14 @@ async function start() {
   const extraLights = [storm.lightningLight, flashlight.light];
 
   // Build the active showcase scene
-  const built = activeScene.build({ scene, volumetricScene, sky, env, quality, ctx, extraLights });
+  const assets = createAssetLoader({ manifest: assetManifest, gltfLoader: new GLTFLoader(), textureLoader: new THREE.TextureLoader() });
+  const built = activeScene.build({ scene, volumetricScene, sky, env, quality, ctx, extraLights, assets });
+  // A scene that loads assets returns `ready`; the merges below read its meshes only once it settles.
+  // A rejection (AssetMissingError) reaches start().catch, which writes the message to #status.
+  if (built.ready) {
+    setLoader(60, 'Loading assets…');
+    await built.ready;
+  }
   setLoader(72, 'Compiling lighting & post pipeline…');
 
   if (built.stillMeshes && built.stillMeshes.length) {
