@@ -25,3 +25,7 @@ Target Three.js r187 with WebGPU. Use one repeatable walk from a sunlit street i
 - [x] Measure GPU time per major pass where supported. Let the host set a lighting budget, scale expensive passes independently, and warm them before gameplay. (`createGPUProfiler` & `createLightingBudget` in `src/budget.js`, `prewarmPipelines` in `src/warmup.js`, wired into `src/rig.js`.)
 - [x] Introduce a CPU-only physics spike and verify that the scaler preserves resolution when GPU lighting time stays within budget. (Verified in unit tests `tests/roadmap.test.js` and real WebGPU Chrome `tests/render/walk.test.mjs`.)
 - [x] Publish the recorded walk with hardware, resolution, quality settings, per-pass timings, and 99th-percentile frame time so developers can compare quality and cost. (Published in `BENCHMARKS.md`.)
+
+## 5. Housekeeping
+
+- [ ] Close the path traversal in the reel compositor's local file server (`tools/reel/compose.mjs:21`). It joins the decoded request path onto the plates folder or the tool folder without checking the result stays inside, so `/plates/../../…` reads any file the user can. Exposure is small (it binds `127.0.0.1` on a random port, runs only while compositing, and `tools/` is not in the published package), but any local process can use it while it runs. Fix: `resolve()` the candidate against its root and return 404 unless it starts with `root + path.sep`; reject a decoded path containing a NUL byte.
