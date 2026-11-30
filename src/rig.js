@@ -621,9 +621,8 @@ export function createDirectedLighting(renderer, scene, camera, {
     }
     if (old.dof && next.dof) for (const key of ['focusDistance', 'focalLength', 'bokehScale']) next.dof[key].value = old.dof[key].value;
     if (old.chromaticAberration && next.chromaticAberration) next.chromaticAberration.value = old.chromaticAberration.value;
-    if (raytracing) {
-      next.scenePass.contextNode = raytracing.createContextNode({ sun: sky.sun, baseContext: next.scenePass.contextNode || null });
-    }
+    // The tracer's AO and shadow terms join the new post's own (GTAO, contact shadows) in one context.
+    if (raytracing) next.setRayTracing(raytracing);
     old.dispose();
     post = next;
     // createPost reset the renderer's exposure to the bare tone base; put back daylight's hour, gain and adaptation.
@@ -1097,10 +1096,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       }
       if (raytracing) { raytracing.dispose(); raytracing = null; }
       raytracing = await createRayTracedLighting(scene, opts);
-      post.scenePass.contextNode = raytracing.createContextNode({
-        sun: sky.sun,
-        baseContext: post.scenePass.contextNode || null,
-      });
+      post.setRayTracing(raytracing);
       return raytracing;
     },
 

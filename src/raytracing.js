@@ -231,7 +231,11 @@ export async function createRayTracedLighting(scene, {
    * inner one wins. To combine with GTAO and contact shadows, pass this controller to `createPost`
    * as `raytracing` (or call `post.setRayTracing(controller)`), which multiplies all terms together.
    */
-  function createContextNode({ sun = null } = {}) {
+  function createContextNode(options = {}) {
+    if ('baseContext' in options) {
+      throw new Error('createRayTracedLighting: createContextNode no longer takes baseContext. Cause: three merges nested context nodes by key, so a wrapped context that also defines getAO or getShadow (GTAO, contact shadows) replaces the ray-traced terms instead of combining with them. Fix: pass this controller to createPost as `raytracing`, or call post.setRayTracing(controller) (rig.enableRayTracing does this), which multiplies all terms in one context.');
+    }
+    const { sun = null } = options;
     let ctxNode = builtinAOContext(aoNode());
     if (sun) {
       ctxNode = builtinShadowContext(shadowNode(), sun, ctxNode);

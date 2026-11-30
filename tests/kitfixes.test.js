@@ -1,6 +1,6 @@
 // Unit tests for the kit fixes (docs/superpowers/specs/2026-11-30-kit-fixes-design.md). No GPU: these
 // assert on node-graph structure; the measured proofs are in tests/render/kitfixes.test.mjs.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
 import { texture, vec4, float } from 'three/tsl';
 import {
@@ -14,6 +14,7 @@ import {
   makeVariationTexture,
   createLightingContext,
   inspectMaterials,
+  createRayTracedLighting,
 } from '../src/index.js';
 
 function makeStubRenderer({ webgpu = true } = {}) {
@@ -42,6 +43,49 @@ describe('raymarched god rays', () => {
     expect(fx.godraysNode).toBeTruthy();
     expect(fx.strength.value).toBe(0.65);
     expect(fx.tint.value.getHexString()).toBe('ffaa66');
+  });
+});
+
+describe('raymarched god rays follow the sun', () => {
+  const make = (extra = {}) => {
+    const light = new THREE.DirectionalLight('#ffaa66', 3); light.castShadow = true;
+    const camera = new THREE.PerspectiveCamera();
+    const fx = createGodraysEffect({ colourNode: vec4(0, 0, 0, 1), depthNode: texture(new THREE.DepthTexture(4, 4)), camera, light, ...extra });
+    return { fx, light, camera, dir: new THREE.Vector3(0, 1, 0) };
+  };
+  it('takes the sun colour passed each frame as its tint', () => {
+    const { fx, camera, dir } = make();
+    fx.update(camera, dir, new THREE.Color('#8090ff'), 1);
+    expect(fx.tint.value.getHexString()).toBe('8090ff');
+  });
+  it('keeps an explicit colour instead of following the sun', () => {
+    const { fx, camera, dir } = make({ colour: '#ff0000' });
+    fx.update(camera, dir, new THREE.Color('#8090ff'), 1);
+    expect(fx.tint.value.getHexString()).toBe('ff0000');
+  });
+  it('fades with the light intensity and vanishes when the sun is not shown', () => {
+    const { fx, light, camera, dir } = make({ config: { fullIntensity: 3 } });
+    fx.update(camera, dir, null, 1);
+    expect(fx.gain.value).toBe(1);
+    light.intensity = 0.3;
+    fx.update(camera, dir, null, 1);
+    expect(fx.gain.value).toBeCloseTo(0.1);
+    light.intensity = 30;
+    fx.update(camera, dir, null, 1);
+    expect(fx.gain.value).toBe(1);
+    fx.update(camera, dir, null, 0);
+    expect(fx.gain.value).toBe(0);
+  });
+});
+
+describe('ray tracer standalone context', () => {
+  it('refuses a baseContext, naming the way to combine with the kit\'s AO', async () => {
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+    const rt = await createRayTracedLighting(scene, {});
+    expect(() => rt.createContextNode({ sun: null, baseContext: {} })).toThrow(/post\.setRayTracing/);
+    expect(rt.createContextNode({ sun: null })).toBeTruthy();
+    rt.dispose();
   });
 });
 
@@ -82,6 +126,17 @@ describe('combined lighting context', () => {
     post.setRayTracing(null);
     expect(post.lightingTerms.ao).toHaveLength(1);
     expect(post.lightingTerms.shadow).toHaveLength(1);
+    post.dispose();
+  });
+
+  it('does not rebuild the context when the same tracer is set again', () => {
+    const post = build(QUALITY_PRESETS.high, { occlusion: new THREE.Scene() });
+    const t = tracer();
+    post.setRayTracing(t);
+    const ctx = post.scenePass.contextNode, version = post.scenePass.version;
+    post.setRayTracing(t);
+    expect(post.scenePass.contextNode).toBe(ctx);
+    expect(post.scenePass.version).toBe(version);
     post.dispose();
   });
 
@@ -188,5 +243,87 @@ describe('layered surface texture arrays', () => {
   it('keeps the path tracer stand-in on the original texture', () => {
     const a = layer(8);
     expect(build(a, layer(8)).userData.trace.map).toBe(a.albedo);
+  });
+});
+
+describe('stackTextures refuses what it cannot reproduce', () => {
+  const tex = (size = 4, fill = 128) => {
+    const t = new THREE.DataTexture(new Uint8Array(size * size * 4).fill(fill), size, size);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  };
+  const withProp = (key, value) => { const t = tex(); t[key] = value; return t; };
+  it('returns null when the layers differ in wrapping, filtering, mip generation or premultiply', () => {
+    expect(stackTextures([tex(), withProp('wrapS', THREE.ClampToEdgeWrapping)])).toBeNull();
+    expect(stackTextures([tex(), withProp('wrapT', THREE.MirroredRepeatWrapping)])).toBeNull();
+    expect(stackTextures([tex(), withProp('minFilter', THREE.LinearFilter)])).toBeNull();
+    expect(stackTextures([tex(), withProp('magFilter', THREE.LinearFilter)])).toBeNull();
+    expect(stackTextures([tex(), withProp('generateMipmaps', true)])).toBeNull();
+    expect(stackTextures([tex(), withProp('premultiplyAlpha', true)])).toBeNull();
+  });
+  it('returns null for a texture that carries its own mip chain', () => {
+    expect(stackTextures([tex(), withProp('mipmaps', [{ data: new Uint8Array(16), width: 2, height: 2 }])])).toBeNull();
+  });
+  it('returns null for 3D and array sources', () => {
+    const vol = () => new THREE.Data3DTexture(new Uint8Array(4 * 4 * 4 * 4), 4, 4, 4);
+    expect(stackTextures([vol(), vol()])).toBeNull();
+    const arr = () => new THREE.DataArrayTexture(new Uint8Array(4 * 4 * 2 * 4), 4, 4, 2);
+    expect(stackTextures([arr(), arr()])).toBeNull();
+  });
+  describe('image sources', () => {
+    // A 2D canvas stores premultiplied 8-bit colour, so reading an image back through one destroys
+    // RGB wherever alpha is low. ORMH maps keep height in alpha.
+    const imageTexture = (alpha) => {
+      const t = new THREE.Texture({ width: 2, height: 2, readback: new Uint8ClampedArray([200, 100, 50, alpha, 200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255]) });
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      return t;
+    };
+    const stubCanvas = () => vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { let img; return { drawImage(i) { img = i; }, getImageData: () => ({ data: img.readback }) }; }
+    });
+    it('stacks opaque images', () => {
+      stubCanvas();
+      const arr = stackTextures([imageTexture(255), imageTexture(255)]);
+      vi.unstubAllGlobals();
+      expect(arr.isDataArrayTexture).toBe(true);
+      expect(arr.image.data[0]).toBe(200);
+    });
+    it('returns null for an image with any alpha below 255', () => {
+      stubCanvas();
+      const arr = stackTextures([imageTexture(255), imageTexture(8)]);
+      vi.unstubAllGlobals();
+      expect(arr).toBeNull();
+    });
+  });
+});
+
+describe('layered surface stacking guards', () => {
+  it('does not stack compressed layers whose colour spaces differ', () => {
+    const comp = (colorSpace) => {
+      const t = new THREE.CompressedTexture([{ data: new Uint8Array(16), width: 4, height: 4 }], 4, 4, THREE.RGBA_S3TC_DXT5_Format);
+      t.colorSpace = colorSpace;
+      return t;
+    };
+    const plain = () => new THREE.DataTexture(new Uint8Array(64).fill(128), 4, 4);
+    const m = createLayeredSurfaceMaterial({
+      layerA: { albedo: comp(THREE.SRGBColorSpace), normal: plain(), ormh: plain() },
+      layerB: { albedo: comp(THREE.NoColorSpace), normal: plain(), ormh: plain() },
+      variation: makeVariationTexture(32), context: createLightingContext(),
+    });
+    expect(m.userData.stacked.albedo).toBeNull();
+    expect(m.userData.stacked.normal.isDataArrayTexture).toBe(true);
+  });
+  it('releases a shared array only with the last material that uses it', () => {
+    const tex = () => new THREE.DataTexture(new Uint8Array(64).fill(128), 4, 4);
+    const a = { albedo: tex(), normal: tex(), ormh: tex() }, b = { albedo: tex(), normal: tex(), ormh: tex() };
+    const build = () => createLayeredSurfaceMaterial({ layerA: a, layerB: b, variation: makeVariationTexture(32), context: createLightingContext() });
+    const m1 = build(), m2 = build();
+    const array = m1.userData.stacked.albedo;
+    const gone = vi.fn(); array.addEventListener('dispose', gone);
+    m1.dispose(); m1.dispose();
+    expect(gone).not.toHaveBeenCalled();
+    m2.dispose();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(build().userData.stacked.albedo).not.toBe(array);
   });
 });

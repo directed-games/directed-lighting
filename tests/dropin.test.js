@@ -600,6 +600,32 @@ describe('post option', () => {
   it('rejects an unknown post mode with the fix', () => {
     expect(() => makeTestRig({ post: 'custom' })).toThrow(/post: 'kit'/);
   });
+  it('adds ray tracing to the kit\'s AO and contact shadows instead of replacing them', async () => {
+    const { rig, scene } = makeTestRig();
+    scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+    const before = { ao: rig.post.lightingTerms.ao.length, shadow: rig.post.lightingTerms.shadow.length };
+    const tracer = await rig.enableRayTracing();
+    expect(rig.post.raytracing).toBe(tracer);
+    expect(rig.post.lightingTerms.ao).toHaveLength(before.ao + 1);
+    expect(rig.post.lightingTerms.shadow).toHaveLength(before.shadow + 1);
+    expect(rig.post.scenePass.contextNode.node).toBeNull();
+  });
+  it('carries ray tracing over a post rebuild after a late sun switch', async () => {
+    const { rig, scene } = makeTestRig({ sun: 'drive' });
+    scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+    const tracer = await rig.enableRayTracing();
+    const before = rig.post;
+    const terms = { ao: before.lightingTerms.ao.length, shadow: before.lightingTerms.shadow.length };
+    const late = new THREE.DirectionalLight('#fff', 3); late.castShadow = true; scene.add(late);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rig.update(1 / 60);
+    warn.mockRestore();
+    expect(rig.post).not.toBe(before);
+    expect(rig.post.raytracing).toBe(tracer);
+    expect(rig.post.lightingTerms.ao).toHaveLength(terms.ao);
+    expect(rig.post.lightingTerms.shadow).toHaveLength(terms.shadow);
+    expect(rig.post.scenePass.contextNode.node).toBeNull();
+  });
   it('rebuilds post with the new sun after a late sun switch', () => {
     const { rig, scene } = makeTestRig({ sun: 'drive' });
     const before = rig.post;

@@ -64,3 +64,14 @@ for (const extra of ['', '&g.ao=off']) {
     } finally { await off.page.close(); await on.page.close(); }
   });
 }
+
+test('raymarched god rays add nothing at night, when the sun is not shown', async () => {
+  const q = 'scene=cathedral&quality=high&g.cascades=one-map&time=1';
+  const off = await shoot(`${q}&g.godrays=off`);
+  const shadow = await shoot(`${q}&g.godrays=shadow-map-raymarched`);
+  try {
+    assert.deepEqual(shadow.problems(), []);
+    const ratio = mean(shadow.luma) / mean(off.luma);
+    assert.ok(ratio > 0.97 && ratio < 1.03, `night frame with raymarched god rays is ${ratio}x the frame without`);
+  } finally { await off.page.close(); await shadow.page.close(); }
+});

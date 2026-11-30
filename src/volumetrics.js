@@ -32,6 +32,8 @@ export const VOLUMETRICS = {
     edgeStrength: 2,
     blurSharpness: 2,
     blurRadius: 1,
+    // Light intensity at which raymarched rays reach full strength; they fade linearly below it.
+    fullIntensity: 3,
     strength: 0.65,
     radialSamples: 20,
     radialDecay: 0.94,
@@ -168,7 +170,10 @@ export function createGodraysEffect({
   const strength = uniform(C.strength);
   // Strength scales the blend weight (the red channel `depthAwareBlend` reads), not the tint: a
   // strength of zero must leave the scene untouched, not mix it towards black.
-  const blurV = toTexture(vec4(depthAwareBlur(blurH, depthNode, vec2(0, texel.y), camera, C.blurSharpness, C.blurRadius).mul(strength)), grScale);
+  // `gain` follows the sun each frame (see `update`). The weight is a `mix` factor, so it is clamped:
+  // above 1 it would push bright HDR pixels negative.
+  const gain = uniform(1);
+  const blurV = toTexture(vec4(depthAwareBlur(blurH, depthNode, vec2(0, texel.y), camera, C.blurSharpness, C.blurRadius).mul(strength).mul(gain).clamp(0, 1)), grScale);
   const tint = uniform(colour ? new THREE.Color(colour) : light.color.clone());
   // `depthAwareBlend` calls `textureSize()` and `.sample()` on the scene colour too.
   const base = colourNode.isTextureNode ? colourNode : toTexture(colourNode, resolutionScale);
@@ -177,7 +182,18 @@ export function createGodraysEffect({
     edgeRadius: C.edgeRadius,
     edgeStrength: C.edgeStrength,
   });
-  return { node: output, godraysNode: gr, strength, tint };
+  /**
+   * Call each frame, like the screen-space controller: the tint takes the sun colour (unless an
+   * explicit `colour` was given), and the rays fade with the light's intensity and vanish while the
+   * sun is not shown. `GodraysNode` itself only marches the shadow map, so without this the rays
+   * would keep the colour and strength the light had at creation through the whole day.
+   */
+  function update(_camera, _sunDir, sunColour = null, sunShown = 1) {
+    if (!colour) tint.value.copy(sunColour || light.color);
+    const reach = C.fullIntensity > 0 ? Math.min(1, Math.max(0, light.intensity / C.fullIntensity)) : 1;
+    gain.value = reach * Math.min(1, Math.max(0, sunShown));
+  }
+  return { node: output, godraysNode: gr, strength, tint, gain, update };
 }
 
 /**

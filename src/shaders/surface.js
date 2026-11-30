@@ -221,7 +221,11 @@ function pixelsOf(t) {
     if (typeof OffscreenCanvas !== 'undefined') {
       const c2d = new OffscreenCanvas(img.width, img.height).getContext('2d');
       c2d.drawImage(img, 0, 0);
-      return c2d.getImageData(0, 0, img.width, img.height).data;
+      const { data } = c2d.getImageData(0, 0, img.width, img.height);
+      // A 2D canvas keeps premultiplied 8-bit colour, so this read-back has lost RGB precision
+      // wherever alpha is below 255 (ORMH maps keep height in alpha). Only an opaque image survives.
+      for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return null;
+      return data;
     }
   } catch {
     // A tainted or unreadable source cannot be stacked; the caller keeps the separate textures.
@@ -230,11 +234,16 @@ function pixelsOf(t) {
 }
 
 /**
- * Packs matching uncompressed textures (data, canvas or image; same size, format, type, colour space
- * and flipY) into one `THREE.DataArrayTexture`, so a shader reads all of them through a single
- * sampler with `texture(array, uv).depth(layer)`. Layer `i` is `textures[i]`. Returns null if the
- * textures are incompatible or their pixels cannot be read. For compressed textures use
- * `stackCompressedTextures`. The originals are copied, not consumed.
+ * Packs matching uncompressed 2D textures (data, canvas or opaque image) into one
+ * `THREE.DataArrayTexture`, so a shader reads all of them through a single sampler with
+ * `texture(array, uv).depth(layer)`. Layer `i` is `textures[i]`. The array is a copy taken now: a
+ * later change to a source does not reach it.
+ *
+ * Returns null, leaving the caller on separate textures, unless the array would sample exactly as
+ * the originals do. That needs the same size, format, type, colour space, flipY, wrapping, filters,
+ * mip generation and premultiply on every texture, readable pixels (an image not yet loaded, or one
+ * with any alpha below 255, cannot be read back faithfully), no hand-built mip chain, and plain 2D
+ * sources. For compressed textures use `stackCompressedTextures`.
  *
  * Mipmaps: three r187's WebGPU backend generates the chain per array layer
  * (`WebGPUTexturePassUtils.generateMipmaps` loops `depthOrArrayLayers`), so `generateMipmaps` is
@@ -243,16 +252,19 @@ function pixelsOf(t) {
 export function stackTextures(textures, name = 'stacked-array') {
   if (!textures || !textures.length) return null;
   const a = textures[0];
-  if (!a || !a.isTexture || a.isCompressedTexture) return null;
+  const SAME = ['format', 'type', 'colorSpace', 'flipY', 'wrapS', 'wrapT', 'minFilter', 'magFilter', 'generateMipmaps', 'premultiplyAlpha'];
+  const plain2D = (t) => t && t.isTexture && !t.isCompressedTexture && !t.isData3DTexture && !t.isDataArrayTexture
+    && !t.isCubeTexture && !(t.mipmaps && t.mipmaps.length) && !(t.image && t.image.depth > 1);
+  if (!plain2D(a)) return null;
   const first = pixelsOf(a);
   if (!first) return null;
   const { width, height } = a.image;
   const layers = [first];
   for (let i = 1; i < textures.length; i++) {
     const t = textures[i];
-    if (!t || !t.isTexture || t.isCompressedTexture) return null;
+    if (!plain2D(t) || !t.image) return null;
     if (t.image.width !== width || t.image.height !== height) return null;
-    if (t.format !== a.format || t.type !== a.type || t.colorSpace !== a.colorSpace || t.flipY !== a.flipY) return null;
+    if (SAME.some((key) => t[key] !== a[key])) return null;
     const data = pixelsOf(t);
     if (!data || data.length !== first.length || data.constructor !== first.constructor) return null;
     layers.push(data);
@@ -284,6 +296,8 @@ const stackedPairs = new WeakMap();
 /** Returns the shared `{ array, refs }` entry for stacking `a` over `b`, or null if they cannot stack. */
 function acquireStackedPair(a, b, name) {
   if (!a || !b || a === b || !a.isTexture || !b.isTexture) return null;
+  // `stackCompressedTextures` copies colour space and wrapping from the first texture without comparing.
+  if (a.colorSpace !== b.colorSpace || a.wrapS !== b.wrapS || a.wrapT !== b.wrapT) return null;
   let byB = stackedPairs.get(a);
   let entry = byB && byB.get(b);
   if (!entry) {

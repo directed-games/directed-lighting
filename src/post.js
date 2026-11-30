@@ -409,8 +409,9 @@ export function createPost(renderer, scene, camera, quality = {}, {
         aoTerms.push(tracerTerms.ao);
         if (tracerTerms.shadow) shadowTerms.push(tracerTerms.shadow);
       }
+      // Only on a change: a new context node recompiles every scene material.
+      installLightingContext();
     }
-    installLightingContext();
   }
 
   // SSGI computes its own ambient occlusion term, so GTAO on top would darken twice. VXGI keeps GTAO:
@@ -460,6 +461,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
     if (useContact) shadowTerms.push(mix(float(1), read.b, own.mul(P.contact.amount)));
   }
 
+  installLightingContext();
   // Optional real-time GPU BVH ray-traced sun shadows & RTAO
   setRayTracing(raytracing);
 
