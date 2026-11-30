@@ -162,7 +162,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   // brass showed plaster where the window should be. `far` reaches past the sky dome (5 km): at 60 m the
   // capture left the sky out, so the window held black.
   const reflectionProbe = createReflectionProbe({
-    id: 'room', position: [0.6, 1.15, -2.3], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 128, near: 0.1, far: 6000, pmrem: true,
+    id: 'room', position: [0.6, 1.15, -2.3], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 256, near: 0.1, far: 6000, pmrem: true,
   });
   const reflective = [];
 
@@ -424,9 +424,10 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         if (!m) continue;
         if (m.isNodeMaterial && !m.lightsNode) m.lightsNode = roomLights;
         m.envMapIntensity = shiny ? 1 : SKY_CUT;
-        // Polished brass: the scanned roughness maps read as a dull satin, which blurred the window in
-        // the reflection to a smear. Halving them keeps the map's variation and makes the window legible.
-        if (shiny && m.metalnessMap && !/glass|flame/i.test(m.name)) m.roughness = 0.5;
+        // Polished brass: the scanned roughness maps read as a dull satin. A factor of 0.2 keeps the map's
+        // variation. (A chrome ball with the same probe shows the window and the barred patch sharply; on
+        // the brass, from `desk`, the window falls near the props' silhouettes and the patina hides it.)
+        if (shiny && m.metalnessMap && !/glass|flame/i.test(m.name)) m.roughness = 0.2;
         if (!shiny) interiorMaterials.add(m);
       }
     });

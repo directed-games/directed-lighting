@@ -12,17 +12,17 @@ import { startHarness, stopHarness, openPage, renderFrames, regionLinearLuma } f
 import { ROOM_CAMERAS, SKY_CUT } from '../../demo/scenes/theRoomLayout.js';
 
 const R = {
-  // shaft, High: floorboards in full sun south of the bust's shadow (floor x 0.6..1.0, z -1.12..-0.95).
-  sunPatch: [0.65, 0.79, 0.7, 0.81],
-  // shaft, High: the west wall's interior face left of the window, in shadow.
-  shadowWall: [0.01, 0.08, 0.11, 0.55],
+  // shaft, High: floorboards in full sun between two mullion shadows, in the patch's near row.
+  sunPatch: [0.61, 0.78, 0.67, 0.8],
+  // shaft, High: the west wall's interior face below the window, in shadow.
+  shadowWall: [0.01, 0.51, 0.2, 0.6],
   // Interior surfaces whose sky light the cut removes: the east wall on bounce; on threshold the door
   // opening, which shows the room behind it (the bust, the shelves, the floor).
   interior: { bounce: [0.03, 0.15, 0.2, 0.75], threshold: [0.37, 0.32, 0.53, 0.86] },
   // lamplight: the whole frame, the lit desk top (with what stands on it), and the window opening.
   frame: [0, 0, 1, 1],
-  deskTop: [0.78, 0.47, 0.9, 0.488],
-  window: [0.14, 0.02, 0.31, 0.4],
+  deskTop: [0.74, 0.44, 0.86, 0.47],
+  window: [0, 0, 0.2, 0.22],
   // bounce, High: the east wall in shadow, left of the picture.
   shadowWallFromBounce: [0.03, 0.15, 0.2, 0.75],
   // CEILING_VIEW: the ceiling over the afternoon sun patch (x 0.6..1.0, z -1.25..-1.6) and over the desk
@@ -30,10 +30,10 @@ const R = {
   // regions sit symmetrically about the frame's centre, so the vignette weighs them alike.
   ceilingOverPatch: [0.35, 0.18, 0.55, 0.3],
   ceilingOverLamp: [0.35, 0.7, 0.55, 0.82],
-  // lamplight: the north wall above and right of the desk lamp, outside its cone and past the oil lamp's
-  // reach, so at night it is lit by the lamps' bounce. (The west wall by the window, used before the oil
-  // lamp's reach was cut to 2.2 m, is about 1/255 at night with or without the grid.)
-  nightWall: [0.9, 0.08, 0.99, 0.38],
+  // lamplight: the north wall between the oil lamp's glow and the desk lamp, above the desk, outside the
+  // desk lamp's cone and at the edge of the oil lamp's 2.2 m reach, so at night the lamps' bounce is
+  // about half its light.
+  nightWall: [0.8, 0.12, 0.88, 0.38],
 };
 
 // Test-only view for the mullion check: square on to the east wall, where the sun patch climbs it. From
@@ -51,16 +51,20 @@ const CEILING_VIEW = { pos: [1.0, 0.3, -2.0], target: [1.0, 3.4, -2.15], free: t
 
 // Thresholds the spec leaves open, each half the measured margin over its pass point (headless Chrome,
 // 2026-11-30, probe grid baked, after the colour rebalance: sky cut 0.12, sky environment re-captured at
-// the scene's hour before the first bake). The spec's fixed 4x contrast measured 12.88.
+// the scene's hour before the first bake; `shaft` and `lamplight` from the west-of-centre camera). The
+// spec's fixed 4x contrast measured 6.12.
 // Cut off / cut on, interior region: measured 10.56 on bounce and 3.36 on threshold (the dust shaft's
 // haze in the doorway is not cut); half of the smaller margin over 1 is 1.18, so 1 + 1.18.
 const SKY_CUT_MIN_RATIO = 2.18;
-// Mean linear luma of the lamplight frame: measured 0.0125; half of it.
-const LAMPLIGHT_FLOOR = 0.0062;
+// Mean linear luma of the lamplight frame: measured 0.0107; half of it.
+const LAMPLIGHT_FLOOR = 0.0053;
 // With / without the probe grid: shadowed east wall on bounce at 16:30 measured 1.73; north wall by the
-// desk lamp at night on lamplight measured 1.96. Half of each margin over 1.
+// desk at night on lamplight measured 2.03. Half of each margin over 1.
 const BOUNCE_MIN_RATIO = 1.36;
-const NIGHT_BOUNCE_MIN_RATIO = 1.48;
+const NIGHT_BOUNCE_MIN_RATIO = 1.51;
+// After the re-bake at 21:30, ceiling over the desk lamp / ceiling over the afternoon patch: measured
+// 1.43 (0.0053 / 0.0037); half the margin over 1.
+const CEILING_MIN_RATIO = 1.21;
 // Longest frame while the grid re-bakes and the reflection probe re-captures. Measured 16.8 ms, the same
 // as a steady frame at 60 Hz; before the capture had its own render context, two frames per re-bake
 // took about 117 ms (every material rebuilt). Three 60 Hz frames (a fixed limit, not a margin).
@@ -257,7 +261,7 @@ test('bounce follows the hour', async () => {
     console.log(`# ceiling at 21:30 over patch / over desk: stale grid ${stalePatch.toFixed(4)} / ${staleLamp.toFixed(4)}, re-baked ${patch.toFixed(4)} / ${lamp.toFixed(4)}`);
     assert.deepEqual(problems(), []);
     assert.ok(stalePatch > staleLamp, `guard: a stale grid ${stalePatch} / ${staleLamp} does not light the patch more`);
-    assert.ok(patch < lamp, `ceiling over the patch ${patch} is not darker than over the lamp ${lamp}`);
+    assert.ok(lamp > patch * CEILING_MIN_RATIO, `ceiling over the lamp ${lamp} is not ${CEILING_MIN_RATIO}x the ceiling over the patch ${patch}`);
   } finally {
     await page.close();
   }

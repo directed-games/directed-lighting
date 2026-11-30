@@ -64,10 +64,12 @@ export const ROOM = {
 
 export const ROOM_CAMERAS = {
   threshold: { label: 'Threshold', pos: [2.7, 1.6, 7.0], target: [-0.4, 1.2, -1.0] },
-  shaft: { label: 'Window Shaft', pos: [2.2, 1.9, 1.9], target: [-0.9, 0.6, -1.6] },
+  // West of centre, so the camera sees the bust about 100 degrees from the window light: one side lit,
+  // the other in the room's cool shadow, the terminator between.
+  shaft: { label: 'Window Shaft', pos: [0.9, 1.85, 2.3], target: [-0.6, 0.7, -1.7] },
   desk: { label: 'Desk', pos: [1.7, 1.3, -1.5], target: [0.7, 0.85, -2.9] },
   bounce: { label: 'Bounce', pos: [-2.0, 1.5, -0.4], target: [1.9, 1.95, 1.9] },
-  lamplight: { label: 'Lamplight', pos: [2.2, 1.9, 1.9], target: [-0.9, 0.6, -1.6], hour: 21.5 },
+  lamplight: { label: 'Lamplight', pos: [0.9, 1.85, 2.3], target: [-0.6, 0.7, -1.7], hour: 21.5 },
 };
 
 // A cool sky and a cool, pale haze by day, so the warm sun reads against them (the stock keys are peach
