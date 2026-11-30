@@ -1,0 +1,454 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Reel compositor</title>
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script type="module">
+import { OVERLAYS, SHOT_SECONDS, FPS, layout } from './timeline.mjs';
+
+const W = 1920, H = 1080;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const params = new URLSearchParams(location.search);
+const CUT = params.get('cut') || 'master';
+const SEGS = layout(CUT);
+
+// ---- design tokens ----
+const SANS = '"SF Pro Display", -apple-system, system-ui, sans-serif';
+const TEXT = '"SF Pro Text", -apple-system, system-ui, sans-serif';
+const MONO = '"SF Mono", Menlo, monospace';
+const SERIF = '"New York", "Iowan Old Style", Georgia, serif';
+const WHITE = 'rgba(255,255,255,0.94)';
+const DIM = 'rgba(255,255,255,0.58)';
+const FAINT = 'rgba(255,255,255,0.32)';
+const AMBER = '#ffb45c';
+const M = 96; // title-safe margin
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const sine = (t) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(t));
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const easeOut = (t) => 1 - Math.pow(1 - clamp(t), 3);
+
+// ---- images ----
+const cache = new Map();
+function img(url) {
+  if (cache.has(url)) return cache.get(url);
+  const p = new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(url)); i.src = url; });
+  cache.set(url, p);
+  if (cache.size > 48) cache.delete(cache.keys().next().value);
+  return p;
+}
+const plateUrl = (shot, side, frame) => `/plates/${shot}/${side}/${String(frame).padStart(5, '0')}.jpg`;
+
+// ---- primitives ----
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+/** Frosted glass panel: blurs what is under it, then tints. */
+function glass(x, y, w, h, alpha = 1, r = 16) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  rr(x, y, w, h, r); ctx.clip();
+  ctx.filter = 'blur(22px) saturate(1.2)';
+  ctx.drawImage(cv, x - 40, y - 40, w + 80, h + 80, x - 40, y - 40, w + 80, h + 80);
+  ctx.filter = 'none';
+  ctx.fillStyle = 'rgba(8,10,14,0.58)';
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  rr(x + 0.5, y + 0.5, w - 1, h - 1, r);
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.restore();
+}
+function text(s, x, y, { font = `500 28px ${SANS}`, color = WHITE, align = 'left', spacing = 0, alpha = 1, baseline = 'alphabetic' } = {}) {
+  if (alpha <= 0) return 0;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = baseline;
+  ctx.letterSpacing = `${spacing}px`;
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 12;
+  ctx.fillText(s, x, y);
+  const w = ctx.measureText(s).width;
+  ctx.restore();
+  return w;
+}
+function caps(s, x, y, size = 15, color = DIM, alpha = 1, align = 'left') {
+  return text(s.toUpperCase(), x, y, { font: `600 ${size}px ${TEXT}`, color, spacing: size * 0.16, alpha, align });
+}
+
+// ---- plates ----
+async function drawPlate(shot, side, frame, { punchIn = 1, ken = 0, clipX = null } = {}) {
+  const im = await img(plateUrl(shot, side, frame));
+  ctx.save();
+  if (clipX) { ctx.beginPath(); ctx.rect(clipX[0], 0, clipX[1] - clipX[0], H); ctx.clip(); }
+  const s = punchIn * (1 + ken);
+  const w = W * s, h = H * s;
+  ctx.drawImage(im, (W - w) / 2, (H - h) / 2, w, h);
+  ctx.restore();
+}
+
+// Wipe: line sweeps right→left revealing B; holds at centre; finishes fully on B.
+const wipeX = (u) => {
+  if (u < 0.1) return 1;
+  if (u < 0.4) return 1 - 0.5 * sine((u - 0.1) / 0.3);
+  if (u < 0.62) return 0.5;
+  if (u < 0.86) return 0.5 - 0.5 * sine((u - 0.62) / 0.24);
+  return 0;
+};
+
+function wipeLine(x, alpha) {
+  if (x <= 0.001 || x >= 0.999) return;
+  const px = Math.round(x * W);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const g = ctx.createLinearGradient(px - 24, 0, px + 24, 0);
+  g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,240,220,0.22)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(px - 24, 0, 48, H);
+  ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fillRect(px - 1, 0, 2, H);
+  ctx.restore();
+}
+
+// ---- overlay pieces ----
+function bug(chapter, alpha) {
+  const y = 72;
+  const w = text('DIRECTED', M, y, { font: `700 17px ${TEXT}`, spacing: 3.4, color: WHITE, alpha: alpha * 0.9 });
+  const w2 = text('Lighting', M + w + 8, y, { font: `italic 400 20px ${SERIF}`, color: WHITE, alpha: alpha * 0.9 });
+  if (chapter) {
+    const x = M + w + w2 + 30;
+    ctx.save(); ctx.globalAlpha = alpha * 0.5; ctx.fillStyle = '#fff'; ctx.fillRect(x - 14, y - 15, 1, 19); ctx.restore();
+    caps(chapter, x, y - 1, 15, AMBER, alpha);
+  }
+}
+
+function liveTag(alpha) {
+  if (alpha <= 0) return;
+  const label = 'LIVE · NO RELOAD';
+  ctx.save(); ctx.font = `600 14px ${TEXT}`; ctx.letterSpacing = '2.4px';
+  const w = ctx.measureText(label).width; ctx.restore();
+  const x = W - M - w - 40, y = 48;
+  glass(x, y, w + 40, 38, alpha, 19);
+  ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = '#ff5a4a'; ctx.beginPath(); ctx.arc(x + 18, y + 19, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  caps(label, x + 30, y + 24, 14, WHITE, alpha);
+}
+
+function sliders(items, caption, alpha) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.font = `400 21px ${TEXT}`; const capW = caption ? ctx.measureText(caption).width : 0; ctx.restore();
+  const x = M, w = Math.max(640, capW + 64), rowH = 96;
+  const h = 38 + items.length * rowH + (caption ? 60 : 0);
+  const y = H - M - h;
+  const slide = (1 - alpha) * 18;
+  glass(x, y + slide, w, h, alpha);
+  items.forEach((it, i) => {
+    const yy = y + slide + 58 + i * rowH;
+    text(it.label, x + 32, yy, { font: `500 31px ${SANS}`, alpha });
+    text(it.value, x + w - 32, yy, { font: `600 31px ${SANS}`, color: AMBER, align: 'right', alpha });
+    const ty = yy + 26, tx = x + 32, tw = w - 64;
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(255,255,255,0.16)'; rr(tx, ty, tw, 4, 2); ctx.fill();
+    ctx.fillStyle = AMBER; rr(tx, ty, Math.max(4, tw * clamp(it.t)), 4, 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(tx + tw * clamp(it.t), ty + 2, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  });
+  if (caption) text(caption, x + 32, y + slide + h - 32, { font: `400 21px ${TEXT}`, color: DIM, alpha });
+}
+
+function menuCard(group, rows, on, alpha) {
+  if (alpha <= 0) return;
+  const x = M, w = 740;
+  const rowH = rows.length > 3 ? 60 : 82;
+  const h = 76 + rows.length * rowH + 12;
+  const y = H - M - h;
+  const slide = (1 - alpha) * 18;
+  glass(x, y + slide, w, h, alpha);
+  caps(group, x + 32, y + slide + 48, 17, AMBER, alpha);
+  caps('Graphics', x + w - 32, y + slide + 44, 13, FAINT, alpha, 'right');
+  rows.forEach((r, i) => {
+    const yy = y + slide + 76 + i * rowH + (rows.length > 3 ? 34 : 38);
+    const dense = rows.length > 3;
+    text(r.label, x + 32, yy, { font: `500 ${dense ? 26 : 31}px ${SANS}`, alpha });
+    if (r.sub && !dense) text(r.sub, x + 32, yy + 29, { font: `400 20px ${TEXT}`, color: DIM, alpha });
+    // value pill: crossfade a → b
+    const k = smooth(0, 1, on);
+    const font = `600 ${dense ? 20 : 23}px ${TEXT}`;
+    ctx.save(); ctx.font = font;
+    const wa = ctx.measureText(r.a).width, wb = ctx.measureText(r.b).width; ctx.restore();
+    const pw = Math.max(wa, wb) * (1 - k) + wb * k + 30;
+    const ph = dense ? 36 : 42;
+    const px = x + w - 32 - pw, py = yy - ph + (dense ? 10 : 12);
+    ctx.save(); ctx.globalAlpha = alpha;
+    rr(px, py, pw, ph, ph / 2);
+    ctx.fillStyle = `rgba(255,180,92,${0.08 + 0.9 * k})`; ctx.fill();
+    ctx.strokeStyle = k < 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(255,180,92,0)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+    text(r.a, px + pw / 2, py + ph / 2 + 1, { font, align: 'center', baseline: 'middle', color: WHITE, alpha: alpha * (1 - k) });
+    text(r.b, px + pw / 2, py + ph / 2 + 1, { font, align: 'center', baseline: 'middle', color: '#1a1206', alpha: alpha * k });
+  });
+}
+
+function pill(label, x, y, align, color, alpha) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.font = `600 17px ${TEXT}`; ctx.letterSpacing = '2.7px';
+  const w = ctx.measureText(label.toUpperCase()).width + 36; ctx.restore();
+  const x0 = align === 'right' ? x - w : x;
+  glass(x0, y - 27, w, 40, alpha, 20);
+  caps(label, x0 + 18, y, 17, color, alpha);
+}
+function sideLabels(left, right, x, alpha) {
+  const y = 132;
+  const px = x * W;
+  if (px > 260) pill(left, px - 22, y, 'right', WHITE, alpha * smooth(260, 460, px));
+  if (px < W - 260) pill(right, px + 22, y, 'left', AMBER, alpha * smooth(260, 460, W - px));
+}
+
+function codeCard(lines, notes, alpha) {
+  if (alpha <= 0) return;
+  let longest = 0;
+  ctx.save(); ctx.font = `500 21px ${MONO}`;
+  lines.forEach((parts) => { longest = Math.max(longest, ctx.measureText(parts.join('')).width); });
+  ctx.restore();
+  const w = longest + 72, h = 300;
+  const x = W - M - w, y = H - M - h - 10;
+  const slide = (1 - alpha) * 18;
+  glass(x, y + slide, w, h, alpha);
+  const palette = [ '#c792ea', WHITE, '#c792ea', '#c3e88d', WHITE ];
+  lines.forEach((parts, i) => {
+    let cx = x + 34;
+    const yy = y + slide + 58 + i * 36;
+    parts.forEach((p, j) => {
+      const col = parts.length === 5 && i === 0 ? palette[j]
+        : parts.length === 5 ? [ '#c792ea', '#82aaff', WHITE, '#ffcb6b', WHITE ][j]
+        : [ '#82aaff', WHITE, '#82aaff', WHITE ][j] || WHITE;
+      cx += text(p, cx, yy, { font: `500 21px ${MONO}`, color: col, alpha });
+    });
+  });
+  notes.forEach((n, i) => {
+    const yy = y + slide + 58 + 4 * 36 + 18 + i * 30;
+    ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = AMBER; ctx.fillRect(x + 34, yy - 13, 3, 16); ctx.restore();
+    text(n, x + 50, yy, { font: `400 20px ${TEXT}`, color: WHITE, alpha });
+  });
+}
+
+function titleCard(t) {
+  // t = seconds since title start
+  const a = smooth(0, 0.5, t) * (1 - smooth(4.2, 4.9, t));
+  if (a <= 0) return;
+  const y = H * 0.5 + 10;
+  ctx.save();
+  const g = ctx.createRadialGradient(W / 2, y - 20, 50, W / 2, y - 20, 760);
+  g.addColorStop(0, `rgba(0,0,0,${0.42 * a})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+  const rise = (1 - easeOut(t / 0.9)) * 24;
+  ctx.save(); ctx.font = `700 124px ${SANS}`; ctx.letterSpacing = '-2px';
+  const w1 = ctx.measureText('Directed').width; ctx.font = `italic 400 132px ${SERIF}`; ctx.letterSpacing = '0px';
+  const w2 = ctx.measureText('Lighting').width; ctx.restore();
+  const x0 = (W - (w1 + 28 + w2)) / 2;
+  text('Directed', x0, y + rise, { font: `700 124px ${SANS}`, spacing: -2, alpha: a });
+  text('Lighting', x0 + w1 + 28, y + rise, { font: `italic 400 132px ${SERIF}`, alpha: a });
+  const a2 = smooth(0.5, 1.1, t) * (1 - smooth(4.2, 4.9, t));
+  text('AAA lighting for three.js games', W / 2, y + 74, { font: `400 36px ${SANS}`, align: 'center', alpha: a2 });
+  caps('WebGPU  ·  three.js r187  ·  MIT', W / 2, y + 122, 16, AMBER, a2, 'center');
+}
+
+function tickerPanel(rows, u, alpha) {
+  if (alpha <= 0) return;
+  const x = W - M - 620, w = 620, rowH = 44;
+  const h = 76 + rows.length * rowH + 12;
+  const y = (H - h) / 2 + 30;
+  const slide = (1 - alpha) * 18;
+  glass(x, y + slide, w, h, alpha);
+  caps('Also in the menu', x + 30, y + slide + 46, 15, AMBER, alpha);
+  rows.forEach(([group, label, value], i) => {
+    const yy = y + slide + 76 + i * rowH + 26;
+    const at = 0.1 + (i / rows.length) * 0.7;
+    const k = smooth(at, at + 0.06, u);
+    text(label, x + 30, yy, { font: `500 21px ${SANS}`, alpha: alpha * (0.55 + 0.45 * k) });
+    text(value, x + w - 30, yy, { font: `600 19px ${TEXT}`, color: AMBER, align: 'right', alpha: alpha * k });
+    text('·', x + w - 30, yy, { font: `600 19px ${TEXT}`, color: FAINT, align: 'right', alpha: alpha * (1 - k) });
+  });
+}
+
+function endCard(t, short) {
+  const a = smooth(0.2, 0.9, t);
+  // darken the plate toward the right where the menu sits
+  ctx.save();
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, `rgba(0,0,0,${0.35 * a})`); g.addColorStop(0.45, `rgba(0,0,0,${0.55 * a})`); g.addColorStop(1, `rgba(0,0,0,${0.78 * a})`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+  const lx = M + 20;
+  const ly = short ? H / 2 - 40 : 300;
+  const rise = (1 - easeOut((t - 0.2) / 0.9)) * 20;
+  const w1 = text('Directed', lx, ly + rise, { font: `700 96px ${SANS}`, spacing: -1.5, alpha: a });
+  text('Lighting', lx + w1 + 22, ly + rise, { font: `italic 400 102px ${SERIF}`, alpha: a });
+  const a2 = smooth(0.6, 1.3, t);
+  text('Drop-in AAA lighting for three.js games.', lx, ly + 68, { font: `400 32px ${SANS}`, alpha: a2 });
+  // install pill
+  const a3 = smooth(1.0, 1.7, t);
+  const cmd = 'npm i directed-lighting';
+  ctx.save(); ctx.font = `500 28px ${MONO}`; const cw = ctx.measureText(cmd).width; ctx.restore();
+  const py = ly + 112;
+  glass(lx, py, cw + 64, 64, a3, 32);
+  text('$', lx + 26, py + 42, { font: `500 28px ${MONO}`, color: AMBER, alpha: a3 });
+  text(cmd.slice(0), lx + 52, py + 42, { font: `500 28px ${MONO}`, alpha: a3 });
+  caps('WebGPU  ·  three.js r187  ·  MIT', lx, py + 116, 16, AMBER, a3);
+  text('github.com/idnn-productions/directed-lighting', lx, py + 158, { font: `500 26px ${SANS}`, alpha: a3 });
+  if (short) return;
+  // the full options screen
+  const groups = [
+    ['Shadows', ['Shadow map size', 'Shadow cascades', 'Shadow distance', 'Contact shadows']],
+    ['Lighting', ['Ambient occlusion (GTAO)', 'Hybrid BVH ray tracing', 'Global illumination (SSGI)', 'Voxel GI (VXGI)', 'Dynamic point light pool', 'Sky specular reflection']],
+    ['Reflections', ['Planar reflection', 'Screen-space reflections']],
+    ['Atmosphere', ['Height fog', '3D volumetric fog', 'Volumetric god rays', 'Airborne dust', 'Clouds']],
+    ['Post effects', ['Anti-aliasing', 'Bloom', 'Lens flare', 'Depth of field', 'Chromatic aberration', 'Motion blur', 'Film grain']],
+    ['Textures and shaders', ['Anisotropic filtering', 'Texture size', 'Parallax occlusion', 'Tiling break']],
+    ['Detail', ['Wind animation']],
+  ];
+  const cols = [[0, 1, 2], [3, 4, 5, 6]];
+  const px0 = 1060, colW = 400, top = 170;
+  const a4 = smooth(1.4, 2.2, t);
+  glass(px0 - 40, top - 70, colW * 2 + 40, 860, a4, 20);
+  caps('Graphics menu', px0, top - 22, 15, AMBER, a4);
+  text('29 settings. One table. Your options screen.', px0 + colW * 2 - 40, top - 22, { font: `400 18px ${TEXT}`, color: DIM, align: 'right', alpha: a4 });
+  let n = 0;
+  cols.forEach((ids, ci) => {
+    let y = top + 30;
+    ids.forEach((gi) => {
+      const [g, rows] = groups[gi];
+      caps(g, px0 + ci * colW, y, 13, FAINT, a4);
+      y += 32;
+      rows.forEach((r) => {
+        const k = smooth(1.6 + n * 0.035, 2.0 + n * 0.035, t);
+        text(r, px0 + ci * colW, y, { font: `500 21px ${SANS}`, alpha: a4 * k });
+        y += 31; n++;
+      });
+      y += 18;
+    });
+  });
+}
+
+// ---- frame ----
+async function renderFrame(i) {
+  const segIdx = SEGS.findIndex((s) => i >= s.start && i < s.start + s.frames);
+  const s = SEGS[segIdx];
+  const local = i - s.start;
+  const tSeg = local / FPS;
+  const useg = s.frames > 1 ? local / (s.frames - 1) : 0;
+  const shotFrames = Math.round(SHOT_SECONDS[s.shot] * FPS);
+  const plateF = Math.min(shotFrames - 1, Math.round(s.in * FPS) + local);
+  const ushot = plateF / (shotFrames - 1);
+  const o = OVERLAYS[s.shot];
+  const fadeIn = smooth(0.15, 0.55, tSeg);
+  const fadeOut = 1 - smooth(s.frames / FPS - 0.45, s.frames / FPS - 0.1, tSeg);
+  const ov = Math.min(fadeIn, fadeOut);
+
+  ctx.filter = 'none';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+
+  // base image
+  if (o.kind === 'wipe') {
+    const x = wipeX(useg);
+    const f = o.still ? 0 : plateF;
+    const ken = o.still ? 0.05 * useg : 0;
+    const pi = o.zoomTag ? 2 : 1;
+    await drawPlate(s.shot, 'A', f, { punchIn: pi, ken, clipX: [0, x * W] });
+    await drawPlate(s.shot, 'B', f, { punchIn: pi, ken, clipX: [x * W, W] });
+  } else if (o.kind === 'tiers') {
+    const names = ['low', 'medium', 'high', 'ultra'];
+    for (let b = 0; b < 4; b++) {
+      const reveal = smooth(0.06 + b * 0.07, 0.2 + b * 0.07, useg);
+      const x0 = (b * W) / 4, x1 = x0 + (W / 4) * reveal;
+      if (b === 0) await drawPlate(s.shot, 'low', plateF);
+      else if (reveal > 0) await drawPlate(s.shot, names[b], plateF, { clipX: [x0, x1] });
+    }
+  } else {
+    const side = 'main';
+    await drawPlate(s.shot, side, plateF);
+  }
+
+  // subtle lens vignette for a filmic frame
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.55, W / 2, H / 2, H * 1.05);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.28)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  // overlays
+  const showBug = !(s.shot === 'storm' && ushot < 0.86) && o.kind !== 'end' && o.kind !== 'plain';
+  if (showBug) bug(o.chapter, ov);
+
+  if (o.kind === 'live') {
+    if (s.shot === 'storm') {
+      titleCard(ushot * SHOT_SECONDS.storm - 2.55);
+    } else {
+      liveTag(ov);
+      sliders(o.live(ushot), o.caption, ov);
+    }
+  } else if (o.kind === 'wipe') {
+    const x = wipeX(useg);
+    wipeLine(x, 1);
+    const la = ov * (1 - smooth(0.86, 0.92, useg));
+    if (o.left) sideLabels(o.left, o.right, x, la);
+    const on = smooth(0.62, 0.5, x);
+    if (o.rows) menuCard(o.group, o.rows, on, ov);
+    if (o.code) codeCard(o.code, o.notes, ov * smooth(0.25, 0.45, useg));
+    if (o.zoomTag) caps(o.zoomTag, W - M, H - M, 14, DIM, ov, 'right');
+  } else if (o.kind === 'ticker') {
+    tickerPanel(o.rows, useg, ov);
+  } else if (o.kind === 'tiers') {
+    for (let b = 1; b < 4; b++) {
+      const r = smooth(0.06 + b * 0.07, 0.2 + b * 0.07, useg);
+      if (r >= 1) { ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fillRect(Math.round((b * W) / 4) - 1, 0, 2, H); }
+    }
+    o.bands.forEach(([name, sub], b) => {
+      const r = b === 0 ? 1 : smooth(0.2 + b * 0.07, 0.3 + b * 0.07, useg);
+      const cx = (b + 0.5) * (W / 4);
+      text(name, cx, H - 150, { font: `600 40px ${SANS}`, align: 'center', alpha: ov * r });
+      caps(sub, cx, H - 112, 14, AMBER, ov * r, 'center');
+    });
+    text('One quality object. Every row overridable.', W / 2, 190, { font: `500 34px ${SANS}`, align: 'center', alpha: ov * smooth(0.3, 0.45, useg) });
+    caps('Same frame · four presets', W / 2, 232, 14, DIM, ov * smooth(0.3, 0.45, useg), 'center');
+  } else if (o.kind === 'diag') {
+    const active = ushot < o.cuts[0] ? 0 : ushot < o.cuts[1] ? 1 : 2;
+    const x = M, y = H - M - 150, w = 560, h = 150;
+    glass(x, y, w, h, ov);
+    caps('Look-dev and QA', x + 30, y + 44, 15, AMBER, ov);
+    let cx = x + 30;
+    o.modes.forEach((m, k) => {
+      ctx.save(); ctx.font = `600 20px ${TEXT}`; const mw = ctx.measureText(m).width + 34; ctx.restore();
+      ctx.save(); ctx.globalAlpha = ov; rr(cx, y + 76, mw, 40, 20);
+      ctx.fillStyle = k === active ? AMBER : 'rgba(255,255,255,0.08)'; ctx.fill(); ctx.restore();
+      text(m, cx + mw / 2, y + 97, { font: `600 20px ${TEXT}`, align: 'center', baseline: 'middle', color: k === active ? '#1a1206' : WHITE, alpha: ov });
+      cx += mw + 12;
+    });
+    caps('ARRI false colour · debug views · PBR validator · rig.check()', x + w - 30, y - 18, 13, DIM, ov, 'right');
+  } else if (o.kind === 'end') {
+    endCard(tSeg, !!s.short);
+  }
+
+  // transitions: fade in at start of cut, dips between acts, fade out at end
+  let black = 0;
+  if (i < 12) black = Math.max(black, 1 - i / 12);
+  if (s.dipIn) black = Math.max(black, 1 - smooth(0, 0.22, tSeg));
+  const next = SEGS[segIdx + 1];
+  if (next && next.dipIn) black = Math.max(black, smooth(s.frames / FPS - 0.22, s.frames / FPS, tSeg));
+  if (!next) black = Math.max(black, smooth(s.frames / FPS - 0.7, s.frames / FPS - 0.05, tSeg));
+  if (black > 0) { ctx.fillStyle = `rgba(0,0,0,${black})`; ctx.fillRect(0, 0, W, H); }
+}
+
+window.reel = { renderFrame, total: SEGS.reduce((n, s) => n + s.frames, 0) };
+document.fonts.ready.then(() => { window.reelReady = true; });
+</script>
+</body>
+</html>

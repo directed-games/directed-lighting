@@ -120,6 +120,85 @@ export const LOOK_THEMES = {
     gradeOverride: 'dusk',
     liveGrade: { temperature: 0.32, tint: 0.06, contrast: 1.1, saturation: 1.12, vibrance: 0.18, lift: 0.005, gamma: 1.0, gain: 1.08 },
   },
+  'sunny-16-exterior': {
+    version: 1,
+    name: 'Sunny 16 Exterior',
+    description: 'Crisp midday outdoor photographic reference with clear sky and clean neutral shadows.',
+    hour: 12.8,
+    weather: 'blue',
+    wind: 0.55,
+    fog: { scale: 0.65, noise: 0.2, volumetricIntensity: 0.65 },
+    exposure: 0.98,
+    bloomGain: 0.85,
+    gradeIntensity: 0.65,
+    gradeOverride: 'day',
+    liveGrade: { temperature: 0.02, tint: 0, contrast: 1.06, saturation: 1.02, vibrance: 0.06, lift: 0, gamma: 1.0, gain: 1.02 },
+  },
+  'overcast-archviz': {
+    version: 1,
+    name: 'Overcast Archviz',
+    description: 'Soft diffused skylight, low shadow contrast, balanced interior-exterior architectural read.',
+    hour: 11.4,
+    weather: 'light',
+    wind: 0.4,
+    fog: { scale: 1.25, noise: 0.3, volumetricIntensity: 0.9 },
+    exposure: 1.05,
+    bloomGain: 0.65,
+    gradeIntensity: 0.45,
+    gradeOverride: 'day',
+    liveGrade: { temperature: -0.1, tint: -0.02, contrast: 0.96, saturation: 0.9, vibrance: 0.04, lift: 0.015, gamma: 1.04, gain: 0.98 },
+  },
+  'anime-cel-bright': {
+    version: 1,
+    name: 'Anime Cel Bright',
+    description: 'High-key stylized game palette with crisp sky blues, luminous bloom, and vibrant saturation.',
+    hour: 10.6,
+    weather: 'blue',
+    wind: 1.1,
+    fog: { scale: 0.75, noise: 0.25, volumetricIntensity: 0.8 },
+    exposure: 1.12,
+    bloomGain: 1.35,
+    gradeIntensity: 0.6,
+    gradeOverride: 'day',
+    liveGrade: {
+      temperature: 0.08, tint: 0.04, contrast: 1.08, saturation: 1.26, vibrance: 0.34,
+      lift: 0.02, gamma: 1.05, gain: 1.08, shadowsTint: '#c8dcff', highlightsTint: '#fff8e8',
+    },
+  },
+  'noir-chiaroscuro': {
+    version: 1,
+    name: 'Noir Chiaroscuro',
+    description: 'Monochrome silver-gelatin contrast with deep crushed blacks and crisp specular rims.',
+    hour: 22.8,
+    weather: 'clear',
+    wind: 0.5,
+    fog: { scale: 1.5, noise: 0.5, volumetricIntensity: 1.3 },
+    exposure: 1.04,
+    bloomGain: 1.05,
+    gradeIntensity: 0.85,
+    gradeOverride: 'night',
+    liveGrade: {
+      temperature: -0.06, tint: 0, contrast: 1.42, saturation: 0.08, vibrance: -0.4,
+      lift: -0.03, gamma: 0.92, gain: 1.22, shadowsTint: '#d0d8e8', highlightsTint: '#ffffff',
+    },
+  },
+  'bioluminescent-twilight': {
+    version: 1,
+    name: 'Bioluminescent Twilight',
+    description: 'Stylized sci-fi/fantasy indigo dusk with teal shadows, magenta highlights, and lush fog.',
+    hour: 19.6,
+    weather: 'haze',
+    wind: 0.8,
+    fog: { scale: 1.85, noise: 0.6, volumetricIntensity: 1.5 },
+    exposure: 1.08,
+    bloomGain: 1.55,
+    gradeIntensity: 0.95,
+    gradeOverride: 'night',
+    liveGrade: {
+      temperature: -0.22, tint: 0.2, contrast: 1.14, saturation: 1.22, vibrance: 0.28,
+      lift: 0.005, gamma: 1.0, gain: 1.1, shadowsTint: '#78d4e8', highlightsTint: '#ffcef2',
+    },
+  },
 };
 
 export const LOOK_THEME_IDS = Object.keys(LOOK_THEMES);
@@ -184,6 +263,12 @@ export function validateLookPreset(preset) {
       num(preset.liveGrade.lift, 'liveGrade.lift', -0.5, 0.5);
       num(preset.liveGrade.gamma, 'liveGrade.gamma', 0.25, 2.5);
       num(preset.liveGrade.gain, 'liveGrade.gain', 0.25, 3);
+      for (const ck of ['shadowsTint', 'highlightsTint']) {
+        const cv = preset.liveGrade[ck];
+        if (cv !== undefined && (typeof cv !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(cv))) {
+          errors.push(`liveGrade.${ck} must be a 6-digit hex color string (e.g. "#ffffff").`);
+        }
+      }
     }
   }
   return { valid: errors.length === 0, errors };
@@ -231,6 +316,8 @@ export function serializeLook({
       lift: round(lg.lift.value, 4),
       gamma: round(lg.gamma.value, 3),
       gain: round(lg.gain.value, 3),
+      ...(lg.shadowsTint && lg.shadowsTint.value ? { shadowsTint: `#${lg.shadowsTint.value.getHexString()}` } : {}),
+      ...(lg.highlightsTint && lg.highlightsTint.value ? { highlightsTint: `#${lg.highlightsTint.value.getHexString()}` } : {}),
     } : { ...LIVE_GRADE_DEFAULTS },
   };
   return preset;

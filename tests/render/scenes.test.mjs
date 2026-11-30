@@ -25,6 +25,14 @@ const CASES = [
   ['gallery', 'high', 'g.ssgi=half-resolution'],
   ['gallery', 'high', 'g.ssr=half-resolution'],
   ['gallery', 'high', 'g.ssgi=half-resolution&g.ssr=half-resolution&g.motionBlur=on'],
+  ['gallery', 'high', 'sky=physical'],
+  ['gallery', 'high', 'froxel=1'],
+  ['gallery', 'high', 'g.vxgi=64-voxels'],
+  ['gallery', 'high', 'g.aa=temporal-upscale-taau'],
+  ['gallery', 'high', 'g.ssr=stochastic-ggx-denoise'],
+  ['gallery', 'high', 'overlay=false-color'],
+  ['gallery', 'high', 'debug=pbr-validator'],
+  ['gallery', 'high', 'tone=neutral'],
 ];
 
 before(startHarness);

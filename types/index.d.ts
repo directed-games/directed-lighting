@@ -45,8 +45,22 @@ export function createLightingContext(options?: { bloomStrength?: number; windTo
 
 export class UnsupportedRendererError extends Error {}
 export const DEFAULT_LIMITS: Record<string, number>;
+export const OPTIONAL_FEATURES: string[];
 export function queryAdapterLimits(desired?: Record<string, number>, powerPreference?: string): Promise<Record<string, number>>;
+export function queryAdapterFeatures(candidates?: string[], powerPreference?: string): Promise<string[]>;
 export function hasCompute(renderer: THREE.WebGPURenderer): boolean;
+export function detectTier(renderer: THREE.WebGPURenderer, options?: {
+  limits?: Record<string, number> | null;
+  features?: Iterable<string> | null;
+  devicePixelRatio?: number;
+}): {
+  tier: 'ultra' | 'high' | 'medium' | 'low';
+  backend: 'webgpu' | 'webgl2';
+  compute: boolean;
+  reasons: string[];
+  features: string[];
+  limits: Record<string, number>;
+};
 export function createRenderer(options?: {
   canvas?: HTMLCanvasElement;
   antialias?: boolean;
@@ -59,7 +73,7 @@ export function createRenderer(options?: {
   toneMappingExposure?: number;
   shadowMapType?: THREE.ShadowMapType;
   unsupportedMessage?: string;
-}): Promise<{ renderer: THREE.WebGPURenderer; backend: 'webgpu' | 'webgl2'; compute: boolean; limits: Record<string, number> | null }>;
+}): Promise<{ renderer: THREE.WebGPURenderer; backend: 'webgpu' | 'webgl2'; compute: boolean; limits: Record<string, number> | null; features: string[]; tier: 'ultra' | 'high' | 'medium' | 'low' }>;
 
 export interface QualityPreset {
   pixelRatio: number;
@@ -71,14 +85,15 @@ export interface QualityPreset {
   wind: boolean;
   detail: boolean;
   ao: false | { scale: number; samples: number; radius: number; amount: number; temporal?: boolean };
-  ssgi: false | { scale?: number; slices?: number; steps?: number; intensity?: number; aoIntensity?: number; radius?: number };
-  ssr: false | { scale?: number; quality?: number; maxDistance?: number; thickness?: number };
+  ssgi: false | { scale?: number; slices?: number; steps?: number; intensity?: number; aoIntensity?: number; radius?: number; denoise?: boolean };
+  vxgi?: false | { resolution?: number; coneCount?: number; coneAngle?: number; intensity?: number; aoIntensity?: number; bounces?: number };
+  ssr: false | { scale?: number; quality?: number; maxDistance?: number; thickness?: number; stochastic?: boolean; binaryRefine?: boolean; reflectNonMetals?: boolean; denoise?: boolean };
   godrays: false | { mode?: 'screen' | 'shadow'; strength?: number; steps?: number; density?: number };
   bloom: boolean;
   lensflare: false | { threshold?: number; ghostSamples?: number; ghostSpacing?: number; ghostAttenuationFactor?: number; downSampleRatio?: number };
   dof: false | { focusDistance?: number; focalLength?: number; bokehScale?: number };
   chromaticAberration: false | { strength?: number; scale?: number };
-  aa: 'none' | 'fxaa' | 'smaa' | 'traa';
+  aa: 'none' | 'fxaa' | 'smaa' | 'traa' | 'taau';
   msaa: boolean;
   reflect: false | { scale: number };
   skySpecular: boolean;
@@ -126,7 +141,7 @@ export const probeTint: UniformNode<THREE.Color>;
 export function installProbeTintPatch(tintUniform?: UniformNode<THREE.Color>): boolean;
 export function setProbeTint(rgb: [number, number, number], level: number, options?: { context?: LightingContext }): void;
 
-export function createProbeGrid(options?: { size?: [number, number, number]; resolution?: [number, number, number]; center?: [number, number, number]; priority?: number; context?: LightingContext }): any;
+export function createProbeGrid(options?: { size?: [number, number, number]; resolution?: [number, number, number]; center?: [number, number, number]; priority?: number; renderer?: THREE.WebGPURenderer | null; context?: LightingContext }): any;
 export function createProbeManager(options: { grids: any[]; renderer: THREE.WebGPURenderer; scene: THREE.Scene; sky?: any; getHidden?: () => THREE.Object3D[]; config?: any; context?: LightingContext }): {
   grids: any[];
   step(count?: number): boolean;
@@ -135,15 +150,47 @@ export function createProbeManager(options: { grids: any[]; renderer: THREE.WebG
   readonly failed: boolean;
   readonly progress: number;
 };
-export function createReflectionProbe(options?: { position?: [number, number, number]; boxMin?: [number, number, number]; boxMax?: [number, number, number]; size?: number; near?: number; far?: number }): {
+export interface ReflectionProbe {
+  id: string;
+  priority: number;
+  blendDistance: number;
+  weight: number;
   cubeCamera: THREE.CubeCamera;
   renderTarget: THREE.CubeRenderTarget;
-  texture: THREE.CubeTexture;
+  readonly texture: THREE.Texture;
+  readonly pmremTexture: THREE.Texture | null;
   boxMin: THREE.Vector3;
   boxMax: THREE.Vector3;
-  capture(renderer: THREE.WebGPURenderer, scene: THREE.Scene, options?: { hidden?: THREE.Object3D[] }): THREE.CubeTexture;
+  capture(renderer: THREE.WebGPURenderer, scene: THREE.Scene, options?: { hidden?: THREE.Object3D[] }): THREE.Texture;
   boxProjectedDirection: any;
   sampleReflection(roughnessNode?: any): any;
+  dispose(): void;
+}
+export function createReflectionProbe(options?: {
+  id?: string;
+  position?: [number, number, number];
+  boxMin?: [number, number, number];
+  boxMax?: [number, number, number];
+  size?: number;
+  near?: number;
+  far?: number;
+  priority?: number;
+  blendDistance?: number;
+  weight?: number;
+  pmrem?: boolean;
+}): ReflectionProbe;
+export function createReflectionProbeManager(options?: { probes?: ReflectionProbe[] }): {
+  probes: ReflectionProbe[];
+  add(probe: ReflectionProbe): void;
+  remove(idOrProbe: string | ReflectionProbe): void;
+  selectAt(position: { x: number; y: number; z: number }): {
+    primary: ReflectionProbe | null;
+    secondary: ReflectionProbe | null;
+    primaryWeight: number;
+    secondaryWeight: number;
+    fallbackWeight: number;
+  };
+  captureAll(renderer: THREE.WebGPURenderer, scene: THREE.Scene, options?: { hidden?: THREE.Object3D[] }): void;
   dispose(): void;
 };
 
@@ -155,30 +202,45 @@ export function createWarmup(scene: THREE.Scene, options?: { frames?: number }):
   step(): boolean;
   finish(): void;
 };
+export function prewarmPipelines(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, options?: {
+  computeNodes?: any[];
+  onProgress?: ((...args: any[]) => void) | null;
+}): Promise<{ renderCompiled: boolean; computeCompiled: number; elapsedMs: number }>;
 
 export function loadEnvironment(renderer: THREE.WebGPURenderer, url: string, options?: { format?: string | null }): Promise<{ texture: THREE.Texture; source: THREE.Texture; dispose(): void }>;
 export interface LightingZone {
   id: string;
-  box?: [number, number, number, number, number, number];
-  sphere?: [number, number, number, number];
+  isGlobal?: boolean;
+  box?: [number, number, number, number, number, number] | THREE.Box3;
+  sphere?: [number, number, number, number] | THREE.Sphere;
   fade?: number;
+  blendDistance?: number;
+  falloffMode?: 'smoothstep' | 'linear' | 'exponential';
   priority?: number;
+  weight?: number;
+  enabled?: boolean;
   exposure?: number;
   fogDensityScale?: number;
   ambientScale?: number;
   envIntensity?: number;
+  bloomGain?: number;
   grade?: string | null;
+  liveGrade?: Partial<Record<'temperature' | 'tint' | 'contrast' | 'saturation' | 'vibrance' | 'lift' | 'gamma' | 'gain', number> & { shadowsTint: string; highlightsTint: string }>;
 }
 export function createLightingVolumes(options?: { zones?: LightingZone[]; defaults?: Partial<LightingZone> }): {
   zones: LightingZone[];
   add(zone: LightingZone): void;
   remove(id: string): void;
-  sample(position: { x: number; y: number; z: number }): {
+  setWeight(id: string, weight: number): void;
+  setEnabled(id: string, on: boolean): void;
+  sample(position: { x: number; y: number; z: number }, targetStack?: Record<string, any> | null): {
     exposure: number;
     fogDensityScale: number;
     ambientScale: number;
     envIntensity: number;
+    bloomGain: number;
     grade: string | null;
+    liveGrade: Record<string, any> | null;
     active: Array<{ id: string; weight: number }>;
   };
 };
@@ -203,28 +265,143 @@ export function createGodraysEffect(options: { colourNode: any; depthNode: any; 
 export function createScreenSpaceGodrays(options: { depthNode: any; config?: any }): any;
 /** Seamless tiling 3D fractal noise (one byte per voxel, 0.5 = neutral) used by fog volumes. */
 export function makeNoiseTexture3D(size?: number): THREE.Data3DTexture;
-export function createVolumetricFogVolume(options?: { size?: [number, number, number]; position?: [number, number, number]; colour?: THREE.ColorRepresentation; config?: any; lightsNode?: any; wind?: typeof WIND; noise?: THREE.Data3DTexture | null }): { mesh: THREE.Mesh; material: any; density: UniformNode<number>; setDepthNode(depthNode: any): void; dispose(): void };
+export function createVolumetricFogVolume(options?: { size?: [number, number, number]; position?: [number, number, number]; colour?: THREE.ColorRepresentation; config?: any; lightsNode?: any; wind?: typeof WIND; noise?: THREE.Data3DTexture | null; context?: LightingContext }): { mesh: THREE.Mesh; material: any; density: UniformNode<number>; setDepthNode(depthNode: any): void; dispose(): void };
 export function createVolumetricPass(options: { volumetricScene: THREE.Scene; sceneDepthNode: any; camera: THREE.Camera; renderScale?: number; resolutionScale?: number; blurSigma?: number; intensity?: number }): { volPass: any; node: any; intensity: UniformNode<number> };
+export function createVolumetricLightBeam(scene: THREE.Scene | null, options?: {
+  colour?: THREE.ColorRepresentation;
+  length?: number;
+  topRadius?: number;
+  bottomRadius?: number;
+  opacity?: number;
+  fresnelPower?: number;
+  attenuationPower?: number;
+  noiseScale?: number;
+  noiseSpeed?: number;
+  noiseAmount?: number;
+  position?: [number, number, number];
+  target?: [number, number, number];
+  radialSegments?: number;
+  noise?: THREE.Data3DTexture | null;
+}): {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicNodeMaterial;
+  colour: UniformNode<THREE.Color>;
+  opacity: UniformNode<number>;
+  aimAt(from: [number, number, number], to: [number, number, number]): void;
+  attachTo(spotLight: THREE.SpotLight): void;
+  dispose(): void;
+};
+export function createFroxelVolumetricFog(renderer: THREE.WebGPURenderer, config?: Partial<typeof VOLUMETRICS.froxel>): {
+  supported: boolean;
+  config: any;
+  textures?: Record<string, any>;
+  computeNodes: any[];
+  uniforms: Record<string, UniformNode>;
+  setLocalVolume(slot: number, options?: { position?: [number, number, number]; radius?: number; density?: number }): void;
+  update(renderer: THREE.WebGPURenderer, camera: THREE.Camera, options?: { sunDir?: THREE.Vector3 | null; sunColor?: THREE.Color | null; ambientColor?: THREE.Color | null; cut?: boolean }): void;
+  sampleNode(depthNode: any): { scatter: any; transmittance: any };
+  applyTo(colourNode: any, depthNode: any): any;
+  dispose(): void;
+};
 
 export const LIVE_GRADE_DEFAULTS: Record<string, any>;
+export const EXPOSURE_METER_DEFAULTS: Record<string, number>;
 export function createColorGradeUniforms(overrides?: Partial<typeof LIVE_GRADE_DEFAULTS>): LiveGradeUniforms;
 export function applyLiveColorGrade(rgbNode: any, uniforms: LiveGradeUniforms): any;
 export function parseCubeLUT(text: string): { title: string; size: number; domainMin: THREE.Vector3; domainMax: THREE.Vector3; texture3D: THREE.Data3DTexture };
 export function loadCubeLUT(url: string): Promise<{ title: string; size: number; domainMin: THREE.Vector3; domainMax: THREE.Vector3; texture3D: THREE.Data3DTexture }>;
-export function createAutoExposure(options?: { minGain?: number; maxGain?: number; targetLuma?: number; speedUp?: number; speedDown?: number }): {
+export function createAutoExposure(options?: { enabled?: boolean; minGain?: number; maxGain?: number; targetLuma?: number; speedUp?: number; speedDown?: number }): {
   readonly enabled: boolean;
   setEnabled(on: boolean): void;
   readonly gain: number;
   reset(): void;
   update(dt: number, options?: { estimatedLuminance?: number }): number;
 };
+export interface SceneExposureMeter {
+  node: any;
+  readonly supported: boolean;
+  readonly computeNodes: any[];
+  readonly enabled: boolean;
+  setEnabled(on: boolean): void;
+  readonly centerWeight: number;
+  setCenterWeight(v: number): void;
+  readonly minGain: number;
+  readonly maxGain: number;
+  setLimits(minGain: number, maxGain: number): void;
+  readonly targetLuma: number;
+  setTargetLuma(v: number): void;
+  readonly speedUp: number;
+  readonly speedDown: number;
+  setAdaptationSpeeds(up?: number, down?: number): void;
+  setPercentiles(low: number, high: number): void;
+  notifyCut(): void;
+  reset(): void;
+  step(dt?: number): void;
+  readbackAsync(): Promise<{ gain: number; targetGain: number; meanLuma: number; frame: number }>;
+  dispose(): void;
+}
+export function createSceneExposureMeter(inputNode: any, renderer: THREE.WebGPURenderer, options?: Partial<typeof EXPOSURE_METER_DEFAULTS> & { enabled?: boolean }): SceneExposureMeter;
+
+export const PASS_BUCKETS: Array<'shadow' | 'prepass' | 'scene' | 'ao' | 'gi' | 'reflections' | 'volumetrics' | 'post' | 'compute'>;
+export const LIGHTING_BUDGET_DEFAULTS: Record<string, any>;
+export function percentile(values: number[], p: number): number;
+export function createGPUProfiler(renderer: THREE.WebGPURenderer, options?: { historySize?: number; ledger?: Ledger | null }): {
+  readonly supported: boolean;
+  readonly samples: number;
+  readonly lastGpuMs: number;
+  readonly lastCpuMs: number;
+  readonly passes: Record<string, number>;
+  readonly lastPasses: Record<string, number>;
+  recordCpuFrame(cpuMs: number): void;
+  recordManualSample(sample: { gpuMs?: number | null; cpuMs?: number | null; passes?: Record<string, number> | null }): void;
+  resolveAsync(): Promise<number>;
+  tick(): void;
+  stats(): Record<string, any>;
+  reset(): void;
+  dispose(): void;
+};
+export function createLightingBudget(options?: {
+  post?: any;
+  renderer?: THREE.WebGPURenderer | null;
+  profiler?: ReturnType<typeof createGPUProfiler> | null;
+  budgetMs?: number;
+  minScale?: number;
+  maxScale?: number;
+  stepDown?: number;
+  stepUp?: number;
+  windowSize?: number;
+  cooldownMs?: number;
+  highWaterRatio?: number;
+  lowWaterRatio?: number;
+  fallbackToCpu?: boolean;
+  enabled?: boolean;
+  onAdjust?: ((event: any) => void) | null;
+  context?: LightingContext;
+  ledger?: Ledger | null;
+}): {
+  profiler: ReturnType<typeof createGPUProfiler> | null;
+  readonly enabled: boolean;
+  setEnabled(on: boolean): void;
+  readonly budgetMs: number;
+  setBudgetMs(ms: number): void;
+  readonly scale: number;
+  readonly scales: { renderScale: number; volumetrics: number; gi: number; reflections: number; ao: number };
+  readonly adjustments: number;
+  prewarm(scene: THREE.Scene, camera: THREE.Camera, options?: { computeNodes?: any[]; onProgress?: ((...args: any[]) => void) | null }): Promise<{ renderCompiled: boolean; computeCompiled: number; elapsedMs: number }>;
+  sample(sample?: { cpuMs?: number; gpuMs?: number | null; nowMs?: number }): { renderScale: number; volumetrics: number; gi: number; reflections: number; ao: number };
+  report(meta?: { sceneId?: string | null; preset?: string | null; quality?: any }): Record<string, any>;
+  dispose(): void;
+};
 
 export const ATMOSPHERE: any;
 export const DEFAULT_LIGHT: any;
 export const PROBES: { cubemapSize: number; near: number; far: number; atLightmapLevel: boolean };
 export const SUN_SHADOW: { margin: number; bias: number; normalBias: number; radius: number };
+export const PHYSICAL_SKY_DEFAULTS: Record<string, any>;
 export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: {
   atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext; worldScale?: number;
+  model?: 'stylized' | 'physical';
+  physicalSky?: Partial<typeof PHYSICAL_SKY_DEFAULTS> | null;
   /** null: the kit's own sun; a DirectionalLight: drive that light instead; false: a sun never added to the scene, castShadow false. */
   sun?: THREE.DirectionalLight | false | null;
   /** Records every write on a passed-in `sun`. */
@@ -398,8 +575,10 @@ export function makeGradeLUT(grade: any, size?: number): THREE.Data3DTexture;
 export function makeIdentityLUT(size?: number): THREE.Data3DTexture;
 export function displayOf(colour: any, gradeAmount?: any, options?: { config?: any; customLut?: any; context?: LightingContext }): any;
 export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, quality?: Partial<QualityPreset>, options?: {
-  tone?: 'aces' | 'agx';
+  tone?: 'aces' | 'agx' | 'neutral';
   occlusion?: THREE.Scene | null;
+  volumetricScene?: THREE.Scene | null;
+  froxelFog?: any;
   sun?: THREE.DirectionalLight | null;
   sky?: any;
   godraysLight?: THREE.Light | null;
@@ -420,16 +599,21 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   sharpness: UniformNode<number>;
   upscale: any;
   liveGrade: LiveGradeUniforms;
+  volumetricFog: any;
+  froxelFog: any;
   godrays: any;
   dof: { focusDistance: UniformNode<number>; focalLength: UniformNode<number>; bokehScale: UniformNode<number> } | null;
   chromaticAberration: UniformNode<number> | null;
   ssgi: any;
+  vxgi: any;
   ssr: any;
-  /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
+  /** GTAO pass, or null when AO is off or SSGI/VXGI supplies occlusion instead. */
   ao: any | null;
   /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
   prePass: any | null;
   setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
+  setOverlay(mode: 'none' | 'false-color' | 'clipping'): 'none' | 'false-color' | 'clipping';
+  readonly overlay: 'none' | 'false-color' | 'clipping';
   render(): void;
   dispose(): void;
 };
@@ -489,6 +673,14 @@ export function mergeInstanceShadows(root: THREE.Object3D, entries: any[], sun?:
 export function mergeStillShadows(root: THREE.Object3D, meshes: THREE.Object3D[], sun?: THREE.Light | null, options?: { ledger?: Ledger | null }): { merged: number; proxies: THREE.Mesh[]; triangles: number; casters: THREE.Mesh[] };
 export const CONTACT: { max: number; strength: number; softness: number; lift: number; fadeHeight: number };
 export function createContactShadows(scene: THREE.Scene, config?: Partial<typeof CONTACT>, options?: { worldScale?: number }): any;
+export function createStaticBundle(meshes?: THREE.Object3D[], options?: { name?: string; staticMode?: boolean }): {
+  bundle: THREE.Group;
+  readonly isBundleGroup: boolean;
+  readonly count: number;
+  add(...objects: THREE.Object3D[]): void;
+  markDirty(): void;
+  dispose(): void;
+};
 
 export function createAudit(options: any): () => Record<string, any>;
 export const CONTROLS: any;
@@ -531,9 +723,41 @@ export function applyLookPreset(presetOrId: string | LookPreset, targets?: { day
 export function encodeLookToParam(preset: LookPreset): string;
 export function decodeLookFromParam(param: string | null | undefined): LookPreset | null;
 
-// Photometric Lights & Clustered Forward+
+// Photometric Units, Camera EV100, Pre-Exposure, IES LM-63, Clustered & Dynamic Lighting
 export const IES_PROFILES: string[];
 export const PROJECTION_PATTERNS: string[];
+export const PHOTOMETRIC_REFS: Record<string, number>;
+export function ev100FromCamera(options?: { aperture?: number; shutter?: number; iso?: number }): number;
+export function exposureFromEV100(ev100: number): number;
+export function ev100FromExposure(exposure: number): number;
+export function illuminanceFromEV100(ev100: number): number;
+export function lumensToCandela(lumens: number): number;
+export function candelaToLumens(candela: number): number;
+export function createPreExposure(options?: { mode?: 'physical' | 'artistic'; ev100?: number; fp16Ceiling?: number }): {
+  readonly mode: 'physical' | 'artistic';
+  setMode(next: 'physical' | 'artistic'): void;
+  readonly ev100: number;
+  readonly preExposure: number;
+  readonly previousPreExposure: number;
+  readonly residualExposure: number;
+  readonly wasCut: boolean;
+  setEV100(nextEV: number, options?: { cut?: boolean }): number;
+  setCamera(options?: { aperture?: number; shutter?: number; iso?: number; cut?: boolean }): number;
+  scaleIntensity(physicalValue: number): number;
+  shiftAdaptedEV(adaptedEV: number, rescaleFactor: number): number;
+  acknowledgeCut(): void;
+};
+export function parseIESLM63(text: string, options?: { verticalSamples?: number; horizontalSamples?: number; type?: THREE.TextureDataType }): {
+  metadata: Record<string, any>;
+  symmetry: 'axial' | 'quadrant' | 'bilateral' | 'asymmetric';
+  maxCandela: number;
+  verticalAngles: number[];
+  horizontalAngles: number[];
+  texture1D: THREE.DataTexture;
+  texture2D: THREE.DataTexture;
+  sample(vDeg: number, hDeg: number): number;
+  dispose(): void;
+};
 export function parseIESProfile(text: string, options?: { type?: THREE.TextureDataType }): THREE.DataTexture;
 export function loadIESProfile(url: string, options?: { type?: THREE.TextureDataType }): Promise<THREE.DataTexture>;
 export function makeProceduralIESTexture(profile?: 'sconce' | 'downlight' | 'gallery' | 'streetlamp'): THREE.DataTexture;
@@ -541,6 +765,7 @@ export function createIESSpotLight(scene: THREE.Scene, options?: any): { light: 
 export function makeProjectionTexture(options?: { kind?: 'stained-glass' | 'caustics' | 'blinds'; size?: number }): THREE.DataTexture;
 export function createProjectorLight(scene: THREE.Scene, options?: any): { light: any; readonly texture: THREE.Texture | null; setIntensity(v: number): void; setColour(c: THREE.ColorRepresentation): void; setPattern(p: string | THREE.Texture): void; dispose(): void };
 export function enableClusteredLighting(renderer: THREE.WebGPURenderer, options?: { maxLights?: number; tileSize?: number; zSlices?: number; maxLightsPerCluster?: number }): any;
+export function enableDynamicLighting(renderer: THREE.WebGPURenderer): any;
 
 // Adaptive Resolution Auto-Scaler
 export const AUTOSCALER_DEFAULTS: Record<string, number>;
@@ -612,7 +837,10 @@ export function createGPULightMapper(options: {
 
 // Guardrails, Diagnostics & Debug Views
 export const SAMPLER_BUDGET_LIMIT: number;
-export const DEBUG_VIEWS: Array<'lit' | 'albedo' | 'normals' | 'metalrough' | 'ao' | 'sampler-heatmap'>;
+export const DEBUG_VIEWS: Array<'lit' | 'albedo' | 'normals' | 'metalrough' | 'ao' | 'sampler-heatmap' | 'pbr-validator'>;
+export const POST_OVERLAYS: Array<'none' | 'false-color' | 'clipping'>;
+export const arriFalseColorNode: any;
+export const channelClippingNode: any;
 export function inspectMaterials(scene: THREE.Object3D, options?: { maxSamplers?: number; warnAt?: number }): {
   ok: boolean;
   limit: number;
@@ -628,6 +856,15 @@ export function createDebugViewController(scene: THREE.Scene, options?: { maxSam
   readonly mode: (typeof DEBUG_VIEWS)[number];
   setMode(mode: (typeof DEBUG_VIEWS)[number]): (typeof DEBUG_VIEWS)[number];
   inspect(options?: any): ReturnType<typeof inspectMaterials>;
+  dispose(): void;
+};
+export function createCalibrationRig(options?: { radius?: number; spacing?: number; offset?: [number, number, number]; visible?: boolean }): {
+  group: THREE.Group;
+  meshes: THREE.Mesh[];
+  readonly visible: boolean;
+  setVisible(on: boolean): void;
+  attachTo(camera: THREE.Camera): void;
+  placeAt(position: [number, number, number]): void;
   dispose(): void;
 };
 
@@ -915,6 +1152,32 @@ export function tilingBreakRead(uvNode: any, gx: any, gy: any, variation: THREE.
 export function stackCompressedTextures(textures: THREE.CompressedTexture[], name?: string): THREE.CompressedArrayTexture | null;
 export function createEmissiveMaterial(options?: any): THREE.MeshStandardNodeMaterial;
 export function createLayeredSurfaceMaterial(options: any): THREE.MeshStandardNodeMaterial;
+export const specularOcclusion: any;
+export const horizonFade: any;
+export const softenShadowTerminator: any;
+
+export const STYLIZED_DEFAULTS: Record<string, any>;
+export function createStylizedMaterial(options?: {
+  name?: string;
+  map?: THREE.Texture | null;
+  normalMap?: THREE.Texture | null;
+  color?: THREE.ColorRepresentation;
+  shadowTint?: THREE.ColorRepresentation;
+  highlightTint?: THREE.ColorRepresentation;
+  bands?: number;
+  rampSmoothness?: number;
+  wrap?: number;
+  rimColor?: THREE.ColorRepresentation;
+  rimPower?: number;
+  rimStrength?: number;
+  rimSunMask?: number;
+  specularStrength?: number;
+  specularGloss?: number;
+  specularThreshold?: number;
+  roughness?: number;
+  metalness?: number;
+  context?: LightingContext;
+}): THREE.MeshStandardNodeMaterial;
 
 export const FROND: any;
 export const FOLIAGE_PRESETS: any;

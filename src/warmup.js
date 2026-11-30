@@ -47,3 +47,35 @@ export function createWarmup(scene, { frames = 3 } = {}) {
     finish,
   };
 }
+
+/**
+ * Asynchronously pre-warms WebGPU render and compute pipelines behind a loading screen using
+ * Three.js r187 `renderer.compileAsync()` and `renderer.compileComputeAsync()`, eliminating
+ * mid-session shader compilation hitches. Gracefully no-ops on mock renderers or backends
+ * without async compilation support.
+ */
+export async function prewarmPipelines(renderer, scene, camera, {
+  computeNodes = [],
+  onProgress = null,
+} = {}) {
+  const result = { renderCompiled: false, computeCompiled: 0, elapsedMs: 0 };
+  if (!renderer) return result;
+  const start = typeof performance !== 'undefined' ? performance.now() : 0;
+
+  if (scene && camera && typeof renderer.compileAsync === 'function') {
+    await renderer.compileAsync(scene, camera, null, onProgress);
+    result.renderCompiled = true;
+  }
+
+  const nodes = (Array.isArray(computeNodes) ? computeNodes : [computeNodes]).filter(Boolean);
+  if (nodes.length && typeof renderer.compileComputeAsync === 'function') {
+    const backend = renderer.backend;
+    if (!backend || backend.isWebGPUBackend) {
+      await renderer.compileComputeAsync(nodes, onProgress);
+      result.computeCompiled = nodes.length;
+    }
+  }
+
+  result.elapsedMs = typeof performance !== 'undefined' ? performance.now() - start : 0;
+  return result;
+}

@@ -9,9 +9,9 @@
 // - Full height-blended dual-PBR layered surface material (`createLayeredSurfaceMaterial`)
 import * as THREE from 'three/webgpu';
 import {
-  Fn, uniform, uv, texture, vec2, vec3, vec4, float, mix, smoothstep, clamp, max, dot, cross,
+  Fn, uniform, uv, texture, vec2, vec3, vec4, float, mix, smoothstep, clamp, max, min, dot, cross,
   normalize, inverseSqrt, dFdx, dFdy, positionView, positionWorld, normalView, normalWorld,
-  vertexColor, normalMap, sin, cos, sign, step, faceDirection,
+  vertexColor, normalMap, sin, cos, sign, step, faceDirection, exp2, pow,
 } from 'three/tsl';
 import { defaultContext } from '../context.js';
 import { applyBakedLight } from './baked.js';
@@ -344,3 +344,38 @@ export function createLayeredSurfaceMaterial({
   }
   return material;
 }
+
+/**
+ * Lagarde empirical Specular Occlusion (Frostbite PBR):
+ * Grounds dark metallic crevices and prevents diffuse AO cavities from leaking glowing IBL specular.
+ * `SO = saturate((N·V + AO)^exp2(-16r - 1) - 1 + AO)`.
+ */
+export const specularOcclusion = Fn(([ndotv, aoVal, roughVal]) => {
+  const exponent = exp2(float(-16).mul(roughVal).sub(1));
+  return clamp(pow(ndotv.add(aoVal).max(1e-5), exponent).sub(1).add(aoVal), 0, 1);
+});
+
+/**
+ * Russell Horizon Fade (Marmoset / Frostbite):
+ * Attenuates grazing reflections that dip below the geometric surface hemisphere, suppressing
+ * backface specular leaks on strongly normal-mapped surfaces. `h = min(1 + R·N, 1); return h²`.
+ */
+export const horizonFade = Fn(([reflectDir, geomNormal]) => {
+  const h = min(float(1).add(dot(reflectDir, geomNormal)), float(1)).max(0);
+  return h.mul(h);
+});
+
+/**
+ * Microfacet Shadow-Terminator Softening (Chiang et al. / Conty Estevez):
+ * Softens faceted self-shadowing across normal-mapped curved silhouettes when shading normal
+ * diverges from geometric normal near the grazing light terminator.
+ */
+export const softenShadowTerminator = Fn(([shadingNormal, geomNormal, lightDir, strength = float(0.5)]) => {
+  const cosI = dot(shadingNormal, lightDir).max(0);
+  const cosG = dot(geomNormal, lightDir).max(0);
+  const cosD = dot(shadingNormal, geomNormal).clamp(0.001, 1);
+  const g = cosI.div(cosD.mul(cosD).max(0.05)).clamp(0, 1);
+  const softened = g.mul(g).mul(float(3).sub(g.mul(2)));
+  const factor = mix(float(1), softened, strength.mul(smoothstep(0.35, 0.0, cosG)));
+  return clamp(factor, 0, 1);
+});

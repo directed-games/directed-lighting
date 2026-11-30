@@ -5,8 +5,8 @@
 import * as THREE from 'three/webgpu';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
-  Fn, uniform, vec2, vec3, vec4, float, mix, smoothstep, max, dot, normalize, exp, positionWorld, positionLocal, cameraPosition, time,
-  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If,
+  Fn, uniform, vec2, vec3, vec4, float, mix, smoothstep, max, dot, normalize, exp, sqrt, clamp, positionWorld, positionLocal, cameraPosition, time,
+  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If, Loop,
 } from 'three/tsl';
 import { WIND } from './wind.js';
 import { defaultContext } from './context.js';
@@ -50,6 +50,27 @@ export const DEFAULT_LIGHT = {
 export const PROBES = { cubemapSize: 8, near: 0.2, far: ATMOSPHERE.dome * 1.25, atLightmapLevel: true };
 export const SUN_SHADOW = { margin: 120, bias: -0.0006, normalBias: 0.05, radius: 2.5 };
 
+/**
+ * Hillaire EGSR 2020 Earth atmosphere physical parameters (in km⁻¹ and km).
+ * Exposed as live uniforms when `model: 'physical'` is enabled so artists can also tune
+ * alien or stylized atmospheres without recompiling shaders.
+ */
+export const PHYSICAL_SKY_DEFAULTS = {
+  planetRadiusKm: 6360,
+  atmosphereHeightKm: 100,
+  rayleighScaleKm: 8.0,
+  mieScaleKm: 1.2,
+  rayleigh: [5.802e-3, 13.558e-3, 33.1e-3],
+  mie: 3.996e-3,
+  mieAbsorption: 0.444e-3,
+  mieG: 0.8,
+  ozone: [0.650e-3, 1.881e-3, 0.085e-3],
+  multiScatter: 0.35,
+  sunIntensity: 16.0,
+  groundAlbedo: [0.22, 0.2, 0.18],
+  steps: 10,
+};
+
 const lin = (hex) => { const c = new THREE.Color(hex); return vec3(c.r, c.g, c.b); };
 
 function mergeAtmosphere(overrides) {
@@ -78,8 +99,11 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   worldScale = 1,
   sun: sunInput = null,
   ledger = null,
+  model = 'stylized',
+  physicalSky = null,
 } = {}) {
   const A = mergeAtmosphere(atmosphereOverrides);
+  const PS = { ...PHYSICAL_SKY_DEFAULTS, ...(physicalSky || {}) };
   const WS = worldScale;
   const light = {
     sun: { ...DEFAULT_LIGHT.sun, ...(lightInput && lightInput.sun) },
@@ -110,6 +134,13 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     blue: uniform(0),
     fogScale: uniform(1),
     fogNoise: uniform(0.4),
+    physicalMix: uniform(model === 'physical' ? 1 : 0),
+    rayleigh: uniform(new THREE.Vector3(...PS.rayleigh)),
+    mie: uniform(PS.mie),
+    mieG: uniform(PS.mieG),
+    ozone: uniform(new THREE.Vector3(...PS.ozone)),
+    multiScatter: uniform(PS.multiScatter),
+    physicalSunIntensity: uniform(PS.sunIntensity),
   };
   const sunColour = u.sunColour;
 
@@ -142,13 +173,76 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     return mix(c, h.mul(dot(c, LUMA).mul(k)), blueing);
   };
 
+  // Cross-backend TSL Hillaire EGSR 2020 Rayleigh + Mie + Ozone atmospheric scattering (opt-in via `model: 'physical'`)
+  const physicalAtmos = Fn(([dir]) => {
+    const Re = float(PS.planetRadiusKm);
+    const Ra = float(PS.planetRadiusKm + PS.atmosphereHeightKm);
+    const viewOrigin = vec3(0, Re.add(0.05), 0);
+    const mu = dot(dir, uSun);
+    const phaseR = float(3 / (16 * Math.PI)).mul(float(1).add(mu.mul(mu)));
+    const g = u.mieG.clamp(-0.92, 0.92);
+    const g2 = g.mul(g);
+    const phaseM = float(1 / (4 * Math.PI)).mul(float(1).sub(g2)).div(float(1).add(g2).sub(g.mul(2).mul(mu)).max(1e-4).pow(1.5));
+
+    // Ray-sphere exit distance against top of atmosphere
+    const bAtm = dot(viewOrigin, dir);
+    const cAtm = dot(viewOrigin, viewOrigin).sub(Ra.mul(Ra));
+    const disc = bAtm.mul(bAtm).sub(cAtm).max(0);
+    const tMax = bAtm.negate().add(sqrt(disc)).max(0.1).min(600);
+    const steps = Math.max(4, Math.min(16, Math.round(PS.steps)));
+    const dt = tMax.div(float(steps));
+
+    const mieExt = u.mie.add(PS.mieAbsorption);
+    const accum = vec3(0).toVar();
+    const trans = vec3(1).toVar();
+
+    Loop(steps, ({ i }) => {
+      const t = float(i).add(0.5).mul(dt);
+      const pos = viewOrigin.add(dir.mul(t));
+      const h = pos.length().sub(Re).max(0);
+      const dR = exp(h.div(PS.rayleighScaleKm).negate());
+      const dM = exp(h.div(PS.mieScaleKm).negate());
+      // Tent ozone layer centered at 25 km (width 15 km), giving physically authentic twilight blue hour
+      const dO = clamp(float(1).sub(abs(h.sub(25)).div(15)), 0, 1);
+
+      const sigmaS = u.rayleigh.mul(dR).add(vec3(u.mie.mul(dM)));
+      const sigmaT = u.rayleigh.mul(dR).add(vec3(mieExt.mul(dM))).add(u.ozone.mul(dO)).max(1e-6);
+
+      // Analytic Chapman-style optical depth along sun ray from sample altitude `h`
+      const sunZenith = uSun.y.max(-0.18);
+      const airMass = float(1).div(sunZenith.max(0.025).add(float(0.15).mul(sunZenith.max(0).mul(90).add(3.885).pow(-1.253)))).min(38);
+      const odR = dR.mul(PS.rayleighScaleKm).mul(airMass);
+      const odM = dM.mul(PS.mieScaleKm).mul(airMass);
+      const odO = dO.mul(15).mul(airMass);
+      const sunTrans = exp(u.rayleigh.mul(odR).add(vec3(mieExt.mul(odM))).add(u.ozone.mul(odO)).negate());
+      const horizonMask = smoothstep(-0.08, 0.04, uSun.y);
+
+      const single = u.rayleigh.mul(dR).mul(phaseR).add(vec3(u.mie.mul(dM).mul(phaseM))).mul(sunTrans).mul(horizonMask);
+      // Isotropic multi-scattering approximation (Hillaire 2020 closed-form energy recovery)
+      const ms = sigmaS.mul(float(1 / (4 * Math.PI))).mul(u.multiScatter).mul(horizonMask.mul(0.85).add(0.15));
+      const stepTrans = exp(sigmaT.mul(dt).negate());
+      const sint = single.add(ms).mul(float(1).sub(stepTrans)).div(sigmaT);
+      accum.addAssign(trans.mul(sint));
+      trans.mulAssign(stepTrans);
+    });
+
+    const skyRad = accum.mul(u.physicalSunIntensity).mul(u.sunShown.mul(0.85).add(0.15));
+    const groundCol = vec3(...PS.groundAlbedo).mul(u.air.mul(0.85).add(0.15));
+    return mix(skyRad, groundCol, float(1).sub(smoothstep(-0.08, 0.02, dir.y)));
+  });
+
   const skyColour = Fn(([dir]) => {
     const up = dir.y;
     const body = mix(toHue(u.horizon, B.horizon), toHue(u.top, B.top), smoothstep(0.0, 0.55, up).pow(0.7));
     const below = mix(body, u.ground, float(1).sub(smoothstep(-0.12, 0.0, up)));
     const toward = max(dot(dir, uSun), 0);
     const glow = sunColour.mul(toward.pow(6).mul(u.glow.mul(0.55)).add(toward.pow(64).mul(1.4))).mul(u.sunShown);
-    let colour = below.add(glow);
+    const stylized = below.add(glow);
+    const colourVar = stylized.toVar();
+    If(u.physicalMix.greaterThan(0.001), () => {
+      colourVar.assign(mix(stylized, physicalAtmos(dir), u.physicalMix));
+    });
+    let colour = colourVar;
 
     // Wind-steered multi-octave FBM clouds
     const C = A.clouds;
@@ -205,8 +299,12 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   const fogFactor = Fn(([at, eye]) => {
     const ray = at.sub(eye), dist = ray.length(), dy = ray.y.div(dist.max(0.001));
     const b = float(A.falloff / WS);
-    const slope = select(dy.greaterThanEqual(0), dy.max(0.0005), dy.min(-0.0005));
-    const amount = u.density.mul(u.murk).mul(u.fogScale).div(b).mul(exp(eye.y.mul(b).negate())).mul(float(1).sub(exp(dist.mul(slope).mul(b).negate()))).div(slope);
+    // Taylor-safe Quilez analytical exponential height-fog integral: eliminates horizontal-ray (dy -> 0) seam.
+    const x = b.mul(dy).mul(dist);
+    const taylor = float(1).sub(x.mul(0.5)).add(x.mul(x).div(6)).sub(x.mul(x).mul(x).div(24));
+    const safeX = select(abs(x).lessThan(1e-4), float(1), x);
+    const ratio = select(abs(x).lessThan(1e-4), taylor, float(1).sub(exp(x.negate().clamp(-40, 40))).div(safeX));
+    const amount = u.density.mul(u.murk).mul(u.fogScale).mul(exp(eye.y.mul(b).negate().clamp(-40, 40))).mul(dist).mul(ratio);
     const midPt = eye.add(ray.mul(0.45));
     const wDir = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
     const windDrift = vec3(wDir.x.mul(0.45), 0.02, wDir.y.mul(0.45)).mul(time);
@@ -420,6 +518,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     dome, starfield, get sun() { return sun; }, sunDir, sunUniform: uSun, follow, environment, setLight, setSun, dispose,
     setExposureScale, get exposureScale() { return exposureScale; },
     setRadius, get radius() { return radius; },
+    setModel(nextModel) { u.physicalMix.value = nextModel === 'physical' ? 1 : 0; },
+    get model() { return u.physicalMix.value >= 0.5 ? 'physical' : 'stylized'; },
     uniforms: u, worldScale: WS, skyColour, fogColour, fogFactor, atmosphere: A, fog: quality.fog !== false,
   };
 }

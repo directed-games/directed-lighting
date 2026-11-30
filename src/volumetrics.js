@@ -8,14 +8,18 @@
 // - `createScreenSpaceGodrays`: universal CSM-compatible radial sun-shaft scatter.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, pass, uniform, vec2, vec3, float, screenUV, screenCoordinate, smoothstep, step, fract,
-  positionLocal, time, texture3D,
+  Fn, If, Loop, pass, uniform, uniformArray, vec2, vec3, vec4, ivec3, uvec3, float, int, uint,
+  screenUV, screenCoordinate, smoothstep, step, fract, exp, log, max, min, abs, dot, pow, mix, normalize, clamp,
+  positionLocal, positionWorld, normalWorld, cameraPosition, time, texture3D, texture3DLoad, textureStore,
+  instanceIndex, perspectiveDepthToViewZ, interleavedGradientNoise,
 } from 'three/tsl';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { depthAwareBlur } from 'three/addons/tsl/display/depthAwareBlur.js';
 import { depthAwareBlend } from 'three/addons/tsl/display/depthAwareBlend.js';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { WIND } from './wind.js';
+import { defaultContext } from './context.js';
+import { hasCompute } from './renderer.js';
 
 export const VOLUMETRICS = {
   godrays: {
@@ -41,6 +45,35 @@ export const VOLUMETRICS = {
     edgeSoftness: 0.14,
     resolutionScale: 0.5,
     blurSigma: 2.0,
+  },
+  froxel: {
+    width: 128,
+    height: 72,
+    depth: 64,
+    near: 0.5,
+    far: 120,
+    density: 0.018,
+    heightFalloff: 0.12,
+    baseHeight: 0,
+    anisotropy: 0.62, // Henyey-Greenstein g in [-0.9, 0.9]
+    scattering: 1.0,
+    extinction: 1.15,
+    ambientIntensity: 0.25,
+    sunIntensity: 1.4,
+    noiseStrength: 0.35,
+    noiseScale: 0.08,
+    hysteresis: 0.85,
+  },
+  beam: {
+    length: 14,
+    topRadius: 0.25,
+    bottomRadius: 3.4,
+    opacity: 0.28,
+    fresnelPower: 2.2,
+    attenuationPower: 1.6,
+    noiseScale: 0.35,
+    noiseSpeed: 0.18,
+    noiseAmount: 0.3,
   },
 };
 
@@ -199,6 +232,7 @@ export function createVolumetricFogVolume({
   lightsNode = null,
   wind = WIND,
   noise = null,
+  context: ctx = defaultContext,
 } = {}) {
   const C = { ...VOLUMETRICS.volume, ...config };
   const noiseTexture = noise || sharedNoiseTexture();
@@ -214,7 +248,8 @@ export function createVolumetricFogVolume({
   material.offsetNode = fract(fract(p.x.mul(0.06711056).add(p.y.mul(0.00583715))).mul(52.9829189));
 
   const half = vec3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5);
-  const driftVec = vec3(wind.toward[0] * C.noiseSpeed, C.noiseSpeed * 0.12, wind.toward[1] * C.noiseSpeed);
+  const liveWind = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
+  const driftVec = vec3(liveWind.x.mul(C.noiseSpeed), float(C.noiseSpeed * 0.12), liveWind.y.mul(C.noiseSpeed));
   const soft = Math.max(0.02, C.edgeSoftness ?? 0.14);
 
   material.scatteringNode = ({ positionRay }) => {
@@ -283,5 +318,386 @@ export function createVolumetricPass({
     volPass,
     node: denoised.mul(uIntensity),
     intensity: uIntensity,
+  };
+}
+
+/**
+ * Lightweight cross-backend Volumetric Light Beam cone mesh (works on both WebGPU and WebGL 2
+ * with zero compute shaders). Features Fresnel rim softening, smooth tip/base longitudinal fade,
+ * camera-inside-cone attenuation, scrolling 3D dust turbulence, and `attachTo(spotLight)` syncing.
+ */
+export function createVolumetricLightBeam(scene, {
+  colour = '#ffdca8',
+  length = VOLUMETRICS.beam.length,
+  topRadius = VOLUMETRICS.beam.topRadius,
+  bottomRadius = VOLUMETRICS.beam.bottomRadius,
+  opacity = VOLUMETRICS.beam.opacity,
+  fresnelPower = VOLUMETRICS.beam.fresnelPower,
+  attenuationPower = VOLUMETRICS.beam.attenuationPower,
+  noiseScale = VOLUMETRICS.beam.noiseScale,
+  noiseSpeed = VOLUMETRICS.beam.noiseSpeed,
+  noiseAmount = VOLUMETRICS.beam.noiseAmount,
+  position = [0, 6, 0],
+  target = [0, 0, 0],
+  radialSegments = 32,
+  noise = null,
+} = {}) {
+  const noiseTex = noise || sharedNoiseTexture();
+  // Open-ended truncated cone extending along -Y from apex (y=0) to base (y=-length)
+  const geom = new THREE.CylinderGeometry(topRadius, bottomRadius, length, radialSegments, 1, true);
+  geom.translate(0, -length * 0.5, 0);
+
+  const uColour = uniform(new THREE.Color(colour));
+  const uOpacity = uniform(opacity);
+  const uFresnel = uniform(fresnelPower);
+  const uAtten = uniform(attenuationPower);
+  const uNoiseAmt = uniform(noiseAmount);
+
+  const beamAlpha = Fn(() => {
+    const N = normalWorld.normalize();
+    const toCam = cameraPosition.sub(positionWorld);
+    const camDist = toCam.length();
+    const V = toCam.div(camDist.max(1e-4));
+
+    // Soft grazing silhouette fade (zero hard cone edges)
+    const ndotv = abs(dot(N, V));
+    const fresnel = pow(ndotv.clamp(0, 1), uFresnel.max(0.25));
+
+    // Smooth fade from emitter tip (0) to far end (1), plus soft start cap fade
+    const along = clamp(positionLocal.y.negate().div(float(Math.max(1e-3, length))), 0, 1);
+    const tipFade = smoothstep(0.0, 0.08, along);
+    const endFade = pow(float(1).sub(along).max(0), uAtten.max(0.25));
+
+    // Fade smoothly when camera approaches or enters the beam
+    const camFade = smoothstep(0.35, 2.2, camDist);
+
+    // Scrolling 3D dust mote turbulence
+    const nPos = positionWorld.mul(noiseScale / NOISE_CELLS).add(vec3(0, time.mul(noiseSpeed * 0.25), time.mul(noiseSpeed * 0.15)));
+    const dust = texture3D(noiseTex, nPos, 0).r;
+    const dustMod = mix(float(1), dust.mul(1.25).add(0.25), uNoiseAmt);
+
+    return uOpacity.mul(fresnel).mul(tipFade).mul(endFade).mul(camFade).mul(dustMod);
+  })();
+
+  const material = new THREE.MeshBasicNodeMaterial({
+    name: 'volumetric-light-beam',
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  });
+  material.colorNode = vec4(uColour, 1);
+  material.opacityNode = beamAlpha;
+  material.userData.trace = false;
+
+  const mesh = new THREE.Mesh(geom, material);
+  mesh.name = 'volumetric-light-beam';
+  mesh.renderOrder = 15;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.userData.trace = false;
+
+  const up = new THREE.Vector3(0, -1, 0);
+  const dir = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  function aimAt(from, to) {
+    mesh.position.set(from[0], from[1], from[2]);
+    dir.set(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    if (dir.lengthSq() > 1e-6) {
+      dir.normalize();
+      quat.setFromUnitVectors(up, dir);
+      mesh.quaternion.copy(quat);
+    }
+  }
+  aimAt(position, target);
+  if (scene) scene.add(mesh);
+
+  const tmpPos = new THREE.Vector3(), tmpTarget = new THREE.Vector3();
+  return {
+    mesh,
+    material,
+    colour: uColour,
+    opacity: uOpacity,
+    aimAt,
+    /** Syncs beam origin, aim direction, colour, and cone scale to a `THREE.SpotLight` or `ProjectorLight`. */
+    attachTo(spotLight) {
+      if (!spotLight) return;
+      spotLight.getWorldPosition(tmpPos);
+      if (spotLight.target) spotLight.target.getWorldPosition(tmpTarget);
+      else tmpTarget.copy(tmpPos).add(new THREE.Vector3(0, -1, 0));
+      aimAt([tmpPos.x, tmpPos.y, tmpPos.z], [tmpTarget.x, tmpTarget.y, tmpTarget.z]);
+      uColour.value.copy(spotLight.color);
+      const reach = spotLight.distance > 0 ? spotLight.distance : length;
+      const spread = Math.tan(Math.min(Math.PI * 0.45, spotLight.angle || Math.PI / 5)) * reach;
+      const scaleY = reach / Math.max(1e-3, length);
+      const scaleXZ = spread / Math.max(1e-3, bottomRadius);
+      mesh.scale.set(scaleXZ, scaleY, scaleXZ);
+    },
+    dispose() {
+      if (mesh.parent) mesh.parent.remove(mesh);
+      geom.dispose();
+      material.dispose();
+    },
+  };
+}
+
+/**
+ * 3-Pass WebGPU Compute Froxel Volumetric Fog (Wronski / Hillaire frustum-aligned 3D grid)
+ * powered by Three.js r187 `Storage3DTexture`:
+ * - Pass 1 (Media Injection): global exponential height fog + scrolling 3D noise + up to 4 local density spheres.
+ * - Pass 2 (Scattering + Temporal Blend): Henyey-Greenstein sun + ambient sky scattering with IGN Z-jitter.
+ * - Pass 3 (Front-to-Back Integration): Beer-Lambert transmittance + accumulated in-scattered radiance.
+ *
+ * Gracefully degrades to a zero-cost pass-through (`supported: false`) on WebGL 2 backends without compute.
+ */
+export function createFroxelVolumetricFog(renderer, config = {}) {
+  const C = { ...VOLUMETRICS.froxel, ...config };
+  const supported = hasCompute(renderer);
+
+  const uDensity = uniform(C.density);
+  const uHeightFalloff = uniform(C.heightFalloff);
+  const uBaseHeight = uniform(C.baseHeight);
+  const uAnisotropy = uniform(C.anisotropy);
+  const uScattering = uniform(C.scattering);
+  const uExtinction = uniform(C.extinction);
+  const uAmbient = uniform(new THREE.Color('#7a92b0').multiplyScalar(C.ambientIntensity));
+  const uSunDir = uniform(new THREE.Vector3(0.4, 0.7, 0.5).normalize());
+  const uSunColor = uniform(new THREE.Color('#ffd4a8').multiplyScalar(C.sunIntensity));
+  const uNear = uniform(C.near);
+  const uFar = uniform(C.far);
+  const uNoiseStrength = uniform(C.noiseStrength);
+  const uHysteresis = uniform(C.hysteresis);
+  const uFrame = uniform(0);
+  const uInvProj = uniform(new THREE.Matrix4());
+  const uCamWorld = uniform(new THREE.Matrix4());
+  const uCamPos = uniform(new THREE.Vector3());
+  // Up to 4 local spherical density volumes: vec4(x, y, z, radius) + density weight
+  const MAX_LOCAL = 4;
+  const localSpheres = Array.from({ length: MAX_LOCAL }, () => new THREE.Vector4(0, 0, 0, 0));
+  const localDensities = Array.from({ length: MAX_LOCAL }, () => 0);
+  const uLocalSpheres = uniformArray(localSpheres, 'vec4');
+  const uLocalDensities = uniformArray(localDensities, 'float');
+
+  if (!supported) {
+    return {
+      supported: false,
+      config: C,
+      uniforms: { density: uDensity, anisotropy: uAnisotropy, sunColor: uSunColor, ambient: uAmbient },
+      setLocalVolume() {},
+      update() {},
+      sampleNode() { return { scatter: vec3(0), transmittance: float(1) }; },
+      applyTo(colourNode) { return colourNode; },
+      computeNodes: [],
+      dispose() {},
+    };
+  }
+
+  const W = C.width, H = C.height, D = C.depth;
+  const make3D = (name) => {
+    const t = new THREE.Storage3DTexture(W, H, D);
+    t.name = name;
+    t.type = THREE.HalfFloatType;
+    t.format = THREE.RGBAFormat;
+    t.minFilter = THREE.LinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.wrapS = t.wrapT = t.wrapR = THREE.ClampToEdgeWrapping;
+    return t;
+  };
+
+  const mediaTex = make3D('Froxel.Media');
+  // Ping-pong scatter textures + pre-built paired compute kernels avoid both WebGPU read/write
+  // binding conflicts and per-frame BindGroup churn (#33005).
+  const scatterA = make3D('Froxel.ScatterA');
+  const scatterB = make3D('Froxel.ScatterB');
+  const integratedTex = make3D('Froxel.Integrated');
+  const noiseTex = sharedNoiseTexture();
+
+  const totalFroxels = W * H * D;
+  const totalColumns = W * H;
+
+  // Exponential slice depth: z(i) = near * (far / near)^(i / D)
+  const sliceDepthAt = (zF) => uNear.mul(pow(uFar.div(uNear.max(0.01)), zF.div(float(D))));
+  const froxelWorldPos = (xF, yF, zF) => {
+    const ndcX = xF.div(float(W)).mul(2).sub(1);
+    const ndcY = float(1).sub(yF.div(float(H)).mul(2));
+    const clip = vec4(ndcX, ndcY, float(0.5), float(1));
+    const viewRay = uInvProj.mul(clip);
+    const viewDir = viewRay.xyz.div(viewRay.w.max(1e-5));
+    const linearZ = sliceDepthAt(zF);
+    const viewPos = viewDir.mul(linearZ.div(abs(viewDir.z).max(1e-4)));
+    return uCamWorld.mul(vec4(viewPos, float(1))).xyz;
+  };
+
+  // Pass 1: Media Injection (scattering rgb = density * scattering, a = extinction)
+  const injectCompute = Fn(() => {
+    If(instanceIndex.lessThan(uint(totalFroxels)), () => {
+      const idx = instanceIndex;
+      const xy = uint(W * H);
+      const z = idx.div(xy);
+      const rem = idx.mod(xy);
+      const y = rem.div(uint(W));
+      const x = rem.mod(uint(W));
+
+      const jitter = interleavedGradientNoise(vec2(float(x), float(y)).add(uFrame.mul(5.588238)));
+      const worldP = froxelWorldPos(float(x).add(0.5), float(y).add(0.5), float(z).add(jitter));
+
+      const hFactor = exp(max(float(0), worldP.y.sub(uBaseHeight)).mul(uHeightFalloff).negate());
+      const nSample = texture3D(noiseTex, worldP.mul(C.noiseScale / NOISE_CELLS).add(vec3(time.mul(0.015), 0, time.mul(0.01))), 0).r;
+      const noiseMod = mix(float(1), nSample.mul(1.4).add(0.3), uNoiseStrength);
+      const rho = uDensity.mul(hFactor).mul(noiseMod).toVar();
+
+      for (let i = 0; i < MAX_LOCAL; i++) {
+        const sp = uLocalSpheres.element(i);
+        const ld = uLocalDensities.element(i);
+        const rad = sp.w.max(1e-4);
+        const d = worldP.sub(sp.xyz).length();
+        const inside = smoothstep(rad, rad.mul(0.3), d).mul(step(0.001, sp.w));
+        rho.addAssign(ld.mul(inside));
+      }
+
+      const sigmaS = rho.mul(uScattering);
+      const sigmaT = rho.mul(uExtinction);
+      textureStore(mediaTex, uvec3(x, y, z), vec4(sigmaS, sigmaS, sigmaS, sigmaT));
+    });
+  })().compute(totalFroxels).setName('Froxel.Inject');
+
+  // Pass 2: Light Scattering (Henyey-Greenstein phase + ambient + ping-pong temporal blend)
+  const makeScatterCompute = (prevTex, dstTex, label) => Fn(() => {
+    If(instanceIndex.lessThan(uint(totalFroxels)), () => {
+      const idx = instanceIndex;
+      const xy = uint(W * H);
+      const z = idx.div(xy);
+      const rem = idx.mod(xy);
+      const y = rem.div(uint(W));
+      const x = rem.mod(uint(W));
+      const coords = ivec3(int(x), int(y), int(z));
+
+      const media = texture3DLoad(mediaTex, coords);
+      const sigmaS = media.r;
+      const sigmaT = media.a;
+
+      const worldP = froxelWorldPos(float(x).add(0.5), float(y).add(0.5), float(z).add(0.5));
+      const viewDir = normalize(worldP.sub(uCamPos));
+      const cosTheta = dot(viewDir, uSunDir);
+      const g = uAnisotropy.clamp(-0.9, 0.9);
+      const g2 = g.mul(g);
+      const phase = float(1 / (4 * Math.PI)).mul(float(1).sub(g2)).div(pow(float(1).add(g2).sub(g.mul(2).mul(cosTheta)).max(1e-4), 1.5));
+
+      const inScatter = uSunColor.mul(phase).add(uAmbient).mul(sigmaS);
+      const prev = texture3DLoad(prevTex, coords);
+      const blended = mix(inScatter, prev.rgb, uHysteresis);
+      textureStore(dstTex, uvec3(x, y, z), vec4(blended, sigmaT));
+    });
+  })().compute(totalFroxels).setName(label);
+
+  const scatterAtoB = makeScatterCompute(scatterA, scatterB, 'Froxel.ScatterAB');
+  const scatterBtoA = makeScatterCompute(scatterB, scatterA, 'Froxel.ScatterBA');
+
+  // Pass 3: Front-to-back Beer-Lambert accumulation along each (x, y) column
+  const makeIntegrateCompute = (srcTex, label) => Fn(() => {
+    If(instanceIndex.lessThan(uint(totalColumns)), () => {
+      const idx = instanceIndex;
+      const y = idx.div(uint(W));
+      const x = idx.mod(uint(W));
+
+      const accum = vec3(0).toVar();
+      const transmittance = float(1).toVar();
+
+      Loop(D, ({ i }) => {
+        const z0 = sliceDepthAt(float(i));
+        const z1 = sliceDepthAt(float(i).add(1));
+        const dz = max(z1.sub(z0), float(0.01));
+
+        const s = texture3DLoad(srcTex, ivec3(int(x), int(y), int(i)));
+        const sigmaT = max(s.a, float(0));
+        const stepTrans = exp(sigmaT.mul(dz).negate());
+        const sliceScatter = s.rgb.mul(float(1).sub(stepTrans)).div(max(sigmaT, float(1e-5)));
+
+        accum.addAssign(transmittance.mul(sliceScatter));
+        transmittance.mulAssign(stepTrans);
+        textureStore(integratedTex, uvec3(x, y, uint(i)), vec4(accum, transmittance));
+      });
+    });
+  })().compute(totalColumns).setName(label);
+
+  const integrateA = makeIntegrateCompute(scatterA, 'Froxel.IntegrateA');
+  const integrateB = makeIntegrateCompute(scatterB, 'Froxel.IntegrateB');
+
+  const computeNodes = [injectCompute, scatterAtoB, scatterBtoA, integrateA, integrateB];
+  const uCamNear = uniform(0.1);
+  const uCamFar = uniform(1000);
+  let frame = 0;
+
+  function setLocalVolume(slot, { position = [0, 0, 0], radius = 0, density = 0 } = {}) {
+    if (slot < 0 || slot >= MAX_LOCAL) return;
+    localSpheres[slot].set(position[0], position[1], position[2], radius);
+    localDensities[slot] = density;
+  }
+
+  function update(activeRenderer, camera, {
+    sunDir = null,
+    sunColor = null,
+    ambientColor = null,
+    cut = false,
+  } = {}) {
+    if (!activeRenderer || !camera) return;
+    camera.updateMatrixWorld();
+    uInvProj.value.copy(camera.projectionMatrixInverse);
+    uCamWorld.value.copy(camera.matrixWorld);
+    camera.getWorldPosition(uCamPos.value);
+    uCamNear.value = camera.near;
+    uCamFar.value = camera.far;
+    if (sunDir) uSunDir.value.copy(sunDir).normalize();
+    if (sunColor) uSunColor.value.copy(sunColor).multiplyScalar(C.sunIntensity);
+    if (ambientColor) uAmbient.value.copy(ambientColor).multiplyScalar(C.ambientIntensity);
+    uHysteresis.value = cut || frame === 0 ? 0 : C.hysteresis;
+    const ping = (frame % 2) === 0;
+    uFrame.value = (frame++ % 64);
+    activeRenderer.compute(
+      ping ? [injectCompute, scatterAtoB, integrateB] : [injectCompute, scatterBtoA, integrateA],
+    );
+  }
+
+  function sampleNode(depthNode) {
+    const viewZ = perspectiveDepthToViewZ(depthNode, uCamNear, uCamFar).negate();
+    const logRatio = log(max(viewZ, uNear).div(uNear.max(0.01))).div(log(uFar.div(uNear.max(0.01))).max(1e-4));
+    const uvw = vec3(screenUV.x, screenUV.y, clamp(logRatio, 0, 1));
+    const sampled = texture3D(integratedTex, uvw, 0);
+    return { scatter: sampled.rgb, transmittance: sampled.a };
+  }
+
+  function applyTo(colourNode, depthNode) {
+    const { scatter, transmittance } = sampleNode(depthNode);
+    return vec4(colourNode.rgb.mul(transmittance).add(scatter), colourNode.a);
+  }
+
+  return {
+    supported: true,
+    config: C,
+    textures: { media: mediaTex, scatterA, scatterB, integrated: integratedTex },
+    computeNodes,
+    uniforms: {
+      density: uDensity,
+      heightFalloff: uHeightFalloff,
+      baseHeight: uBaseHeight,
+      anisotropy: uAnisotropy,
+      scattering: uScattering,
+      extinction: uExtinction,
+      sunColor: uSunColor,
+      ambient: uAmbient,
+      noiseStrength: uNoiseStrength,
+      hysteresis: uHysteresis,
+    },
+    setLocalVolume,
+    update,
+    sampleNode,
+    applyTo,
+    dispose() {
+      mediaTex.dispose();
+      scatterA.dispose();
+      scatterB.dispose();
+      integratedTex.dispose();
+    },
   };
 }

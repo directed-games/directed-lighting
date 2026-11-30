@@ -27,6 +27,7 @@
     "./presets": "./src/presets.js",
     "./photometric": "./src/photometric.js",
     "./autoscaler": "./src/autoscaler.js",
+    "./budget": "./src/budget.js",
     "./raytracing": "./src/raytracing.js",
     "./lightmapper": "./src/lightmapper.js",
     "./diagnostics": "./src/diagnostics.js",

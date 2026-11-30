@@ -281,3 +281,29 @@ export function createContactShadows(scene, config = CONTACT, { worldScale = 1 }
     dispose() { mesh.geometry.dispose(); material.dispose(); scene.remove(mesh); },
   };
 }
+
+/**
+ * Wraps static architectural meshes in a Three.js r187 `THREE.BundleGroup` so WebGPU records their
+ * draw calls once into a GPU `GPURenderBundle`, cutting per-mesh CPU uniform-bind overhead dramatically.
+ * Falls back cleanly to a plain `THREE.Group` if `BundleGroup` is unavailable.
+ */
+export function createStaticBundle(meshes = [], { name = 'static-render-bundle', staticMode = true } = {}) {
+  const GroupCtor = typeof THREE.BundleGroup === 'function' ? THREE.BundleGroup : THREE.Group;
+  const bundle = new GroupCtor();
+  bundle.name = name;
+  if ('static' in bundle) bundle.static = staticMode;
+  for (const m of meshes) {
+    if (m && m.isObject3D) bundle.add(m);
+  }
+  return {
+    bundle,
+    get isBundleGroup() { return !!bundle.isBundleGroup; },
+    get count() { return bundle.children.length; },
+    add(...objects) {
+      for (const o of objects) if (o && o.isObject3D) bundle.add(o);
+      bundle.needsUpdate = true;
+    },
+    markDirty() { bundle.needsUpdate = true; },
+    dispose() { bundle.clear(); },
+  };
+}

@@ -42,6 +42,7 @@ import {
   createContactShadows,
   createAudit,
   createControls,
+  createFroxelVolumetricFog,
   setWind,
 } from '../src/index.js';
 import { SCENES, resolveScene } from './scenes/index.js';
@@ -130,7 +131,10 @@ async function start() {
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.495;
 
-  const sky = createSky(scene, renderer, undefined, quality, { context: ctx });
+  const sky = createSky(scene, renderer, undefined, quality, {
+    context: ctx,
+    model: query.get('sky') === 'physical' ? 'physical' : 'stylized',
+  });
   if (activeScene.defaultFogScale != null && sky.uniforms.fogScale) {
     sky.uniforms.fogScale.value = activeScene.defaultFogScale;
   }
@@ -178,10 +182,12 @@ async function start() {
   }
 
   const hasVolumetrics = volumetricScene.children.length > 0;
+  const froxelFog = query.get('froxel') === '1' ? createFroxelVolumetricFog(renderer) : null;
   const post = createPost(renderer, scene, camera, quality, {
     ...(query.get('tone') ? { tone: query.get('tone') } : {}),
     occlusion: quality.ao ? occlusionScene : null,
     volumetricScene: hasVolumetrics ? volumetricScene : null,
+    froxelFog,
     raytracing: raytracer,
     sun: sky.sun,
     sky,
@@ -189,6 +195,7 @@ async function start() {
     mirror,
     context: ctx,
   });
+  if (query.get('overlay')) post.setOverlay(query.get('overlay'));
 
   const baseSceneContextNode = post.scenePass.contextNode || null;
   const contact = createContactShadows(scene);
@@ -199,6 +206,7 @@ async function start() {
   const autoExposure = createAutoExposure({ minGain: 0.75, maxGain: 1.55, targetLuma: 0.45 });
   const autoScaler = createAutoScaler({ post, renderer, targetFps: 60, minScale: 0.5, maxScale: 1.0, enabled: false, context: ctx });
   const debugViews = createDebugViewController(scene);
+  if (query.get('debug')) debugViews.setMode(query.get('debug'));
   let activeZoneName = null;
 
   const initialHour = query.has('time') ? +query.get('time') : activeScene.defaultHour;
@@ -577,7 +585,7 @@ async function start() {
   const audit = createAudit({ renderer, scene, camera, quality, name: presetName, settingsChanged: changed, upscale, post, daylight, weather, sky, backend, limits, context: ctx });
   window.__directedLighting = {
     sceneId: activeScene.id,
-    ctx, renderer, scene, camera, sky, daylight, weather, post, mirror, autoExposure, autoScaler, debugViews,
+    ctx, renderer, scene, camera, controls, sky, daylight, weather, post, mirror, autoExposure, autoScaler, debugViews,
     storm, flashlight, tour, sunScrubber, warmup, ui, audit,
     inspectMaterials: (opts) => inspectMaterials(scene, opts),
     applyLook: (p) => { const r = applyLookPreset(p, { daylight, weather, sky, post, context: ctx }); ui.syncAllLiveUI(); return r; },

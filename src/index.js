@@ -1,19 +1,28 @@
 // directed-lighting — standalone WebGPU lighting, atmosphere, ray tracing, lightmapping,
 // post-processing, look presets, diagnostics, and TSL shader pack (Three.js r187).
 export { createLightingContext, defaultContext, DEFAULT_WIND_DIRECTION } from './context.js';
-export { createRenderer, queryAdapterLimits, hasCompute, DEFAULT_LIMITS, UnsupportedRendererError } from './renderer.js';
+export { createRenderer, queryAdapterLimits, queryAdapterFeatures, detectTier, hasCompute, DEFAULT_LIMITS, OPTIONAL_FEATURES, UnsupportedRendererError } from './renderer.js';
 export { QUALITY_PRESETS, SETTINGS, withSettings, optionId, currentOption } from './quality.js';
 export { UPSCALE, upscaleSettings, mip, applyMipBias } from './upscale.js';
 export { WIND, windUniforms, setWind, windDirection, gustAt, windPush, setInstanceWind, instanceXZ, toInstance } from './wind.js';
 export { STILL, createStill } from './still.js';
 export { probeTint, installProbeTintPatch, setProbeTint } from './probeTint.js';
-export { createProbeGrid, createProbeManager, createReflectionProbe } from './probes.js';
-export { createWarmup } from './warmup.js';
+export { createProbeGrid, createProbeManager, createReflectionProbe, createReflectionProbeManager } from './probes.js';
+export { createWarmup, prewarmPipelines } from './warmup.js';
 export { loadEnvironment, createLightingVolumes } from './environment.js';
 export { initAreaLights, createAreaLight, makeSpotCookieTexture, createSpotLightPool, createSpotLightController } from './areaLights.js';
 export {
   IES_PROFILES,
   PROJECTION_PATTERNS,
+  PHOTOMETRIC_REFS,
+  ev100FromCamera,
+  exposureFromEV100,
+  ev100FromExposure,
+  illuminanceFromEV100,
+  lumensToCandela,
+  candelaToLumens,
+  createPreExposure,
+  parseIESLM63,
   parseIESProfile,
   loadIESProfile,
   makeProceduralIESTexture,
@@ -21,9 +30,35 @@ export {
   makeProjectionTexture,
   createProjectorLight,
   enableClusteredLighting,
+  enableDynamicLighting,
 } from './photometric.js';
-export { VOLUMETRICS, makeNoiseTexture3D, createGodraysEffect, createScreenSpaceGodrays, createVolumetricFogVolume, createVolumetricPass } from './volumetrics.js';
-export { LIVE_GRADE_DEFAULTS, createColorGradeUniforms, applyLiveColorGrade, parseCubeLUT, loadCubeLUT, createAutoExposure } from './grading.js';
+export {
+  VOLUMETRICS,
+  makeNoiseTexture3D,
+  createGodraysEffect,
+  createScreenSpaceGodrays,
+  createVolumetricFogVolume,
+  createVolumetricPass,
+  createVolumetricLightBeam,
+  createFroxelVolumetricFog,
+} from './volumetrics.js';
+export {
+  LIVE_GRADE_DEFAULTS,
+  EXPOSURE_METER_DEFAULTS,
+  createColorGradeUniforms,
+  applyLiveColorGrade,
+  parseCubeLUT,
+  loadCubeLUT,
+  createAutoExposure,
+  createSceneExposureMeter,
+} from './grading.js';
+export {
+  PASS_BUCKETS,
+  LIGHTING_BUDGET_DEFAULTS,
+  percentile,
+  createGPUProfiler,
+  createLightingBudget,
+} from './budget.js';
 export {
   LOOK_PRESET_VERSION,
   LOOK_THEMES,
@@ -37,12 +72,21 @@ export {
 export { AUTOSCALER_DEFAULTS, createAutoScaler } from './autoscaler.js';
 export { RAYTRACING_DEFAULTS, collectTraceableMeshes, createRayTracedLighting } from './raytracing.js';
 export { LIGHTMAP_DEFAULTS, ensureLightmapUVs, createGPULightMapper } from './lightmapper.js';
-export { SAMPLER_BUDGET_LIMIT, DEBUG_VIEWS, inspectMaterials, createDebugViewController } from './diagnostics.js';
+export {
+  SAMPLER_BUDGET_LIMIT,
+  DEBUG_VIEWS,
+  POST_OVERLAYS,
+  arriFalseColorNode,
+  channelClippingNode,
+  inspectMaterials,
+  createDebugViewController,
+  createCalibrationRig,
+} from './diagnostics.js';
 export { createDirectedLighting, prepareGLTF } from './rig.js';
 export { runChecks } from './check.js';
 export { adoptMaterials } from './adopt.js';
 export { createLedger } from './ledger.js';
-export { ATMOSPHERE, DEFAULT_LIGHT, PROBES, SUN_SHADOW, createSky, createDust } from './sky.js';
+export { ATMOSPHERE, DEFAULT_LIGHT, PROBES, SUN_SHADOW, PHYSICAL_SKY_DEFAULTS, createSky, createDust } from './sky.js';
 export { STARFIELD_DEFAULTS, generateStar, generateStarCatalog, createStarfield } from './starfield.js';
 export { DAY, sunAt, tiltFor, keysAt, createDaylight } from './daylight.js';
 export { WEATHER, createWeather } from './weather.js';
@@ -61,6 +105,7 @@ export {
   mergeStillShadows,
   CONTACT,
   createContactShadows,
+  createStaticBundle,
 } from './shadows.js';
 export { createAudit } from './audit.js';
 export { CONTROLS, createControls } from './controls.js';

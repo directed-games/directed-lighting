@@ -88,11 +88,13 @@ export function createAutoScaler({
     },
 
     /**
-     * Feeds one frame interval (`dtMs` in milliseconds). Returns the active render scale.
+     * Feeds one frame interval (`dtMs` in milliseconds). When optional `gpuMs` is supplied (from GPU
+     * timestamp queries) alongside `budgetMs`, scaling tracks GPU time and ignores CPU-only spikes.
      */
-    sample(dtMs, nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
-      if (!isEnabled || !(dtMs > 0 && dtMs < 500)) return currentScale;
-      history.push(dtMs);
+    sample(dtMs, nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()), { gpuMs = null, budgetMs: overrideBudgetMs = null } = {}) {
+      const measured = gpuMs != null && gpuMs > 0 && Number.isFinite(gpuMs) ? gpuMs : dtMs;
+      if (!isEnabled || !(measured > 0 && measured < 500)) return currentScale;
+      history.push(measured);
       if (history.length > windowSize) history.shift();
       if (history.length < Math.min(windowSize, 8)) return currentScale;
       if (nowMs - lastAdjust < cooldownMs) return currentScale;
@@ -101,7 +103,7 @@ export function createAutoScaler({
       const avg = history.reduce((s, v) => s + v, 0) / history.length;
       const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
       const metric = avg * 0.65 + p90 * 0.35;
-      const budgetMs = 1000 / fpsTarget;
+      const budgetMs = overrideBudgetMs != null ? Math.max(1, overrideBudgetMs) : 1000 / fpsTarget;
 
       if (metric > budgetMs * highWaterRatio && currentScale > minScale) {
         if (applyScale(currentScale - stepDown)) {

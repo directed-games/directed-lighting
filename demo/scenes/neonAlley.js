@@ -212,6 +212,7 @@ export function buildNeonAlleyScene({ scene, volumetricScene, sky, env, quality,
     new THREE.OctahedronGeometry(0.45, 2),
     new THREE.MeshStandardNodeMaterial({ color: '#dde5ee', roughness: 0.12, metalness: 0.95, envMap: env, lightsNode: dynamicLights }),
   );
+  drone.name = 'alley-drone';
   drone.position.set(0, 1.5, 1.5);
   drone.castShadow = true;
   scene.add(drone);

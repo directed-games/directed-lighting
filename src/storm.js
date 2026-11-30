@@ -240,8 +240,9 @@ export function createStormSystem(scene, {
         if (sky && sky.uniforms && sky.uniforms.fogScale) {
           sky.uniforms.fogScale.value = fogBaseline * (1 + intensity * 0.45);
         }
-      } else if (wetBaseline !== ctx.surface.wet.value && !isEnabled) {
+      } else if (!isEnabled && (wetBaseline !== ctx.surface.wet.value || (sky && sky.uniforms && sky.uniforms.fogScale && sky.uniforms.fogScale.value !== fogBaseline))) {
         // Already settled back to dry baseline
+        ctx.surface.wet.value = wetBaseline;
         if (sky && sky.uniforms && sky.uniforms.fogScale) {
           sky.uniforms.fogScale.value = fogBaseline;
         }

@@ -119,7 +119,7 @@ export const QUALITY_PRESETS = {
   },
 };
 
-QUALITY_PRESETS.ultra = { ...QUALITY_PRESETS.high, renderScale: 1, ao: AO.full16Temporal };
+QUALITY_PRESETS.ultra = { ...QUALITY_PRESETS.high, renderScale: 1, cascades: 3, ao: AO.full16Temporal };
 
 const H = QUALITY_PRESETS.high;
 const M = QUALITY_PRESETS.medium;
@@ -127,22 +127,23 @@ const M = QUALITY_PRESETS.medium;
 /** Declarative graphics settings table (used for URL overrides `?g.<key>=<option>` or UI panels). */
 export const SETTINGS = [
   { key: 'shadowMap', group: 'Shadows', label: 'Shadow map size', options: [['1024', { shadowMap: 1024 }], ['1536', { shadowMap: 1536 }], ['2048', { shadowMap: 2048 }], ['4096', { shadowMap: 4096 }]] },
-  { key: 'cascades', group: 'Shadows', label: 'Shadow cascades', options: [['One map', { cascades: 1 }], ['Two cascades', { cascades: 2, shadowSplit: H.shadowSplit }]] },
+  { key: 'cascades', group: 'Shadows', label: 'Shadow cascades', options: [['One map', { cascades: 1 }], ['Two cascades', { cascades: 2, shadowSplit: H.shadowSplit }], ['Three cascades', { cascades: 3, shadowSplit: H.shadowSplit }], ['Four cascades', { cascades: 4, shadowSplit: H.shadowSplit }]] },
   { key: 'shadowFar', group: 'Shadows', label: 'Shadow distance', options: [['70 m', { shadowReach: 70, shadowFar: 70 }], ['150 m', { shadowReach: 150, shadowFar: 150 }], ['200 m', { shadowReach: 200, shadowFar: 200 }], ['300 m', { shadowReach: 300, shadowFar: 300 }]] },
   { key: 'contact', group: 'Shadows', label: 'Contact shadows', options: [['Off', { contact: false }], ['Half resolution', { contact: M.contact }], ['Full resolution', { contact: H.contact }]] },
   { key: 'ao', group: 'Lighting', label: 'Ambient occlusion (GTAO)', options: [['Off', { ao: false }], ['Half resolution, 8 samples', { ao: AO.half8 }], ['Half resolution, 16 samples, temporal', { ao: AO.half16Temporal }], ['Full, 16 samples', { ao: AO.full16 }], ['Full, 16 samples, temporal', { ao: AO.full16Temporal }]] },
   { key: 'raytracing', group: 'Lighting', label: 'Hybrid BVH ray tracing', options: [['Off', { raytracing: false }], ['RT Shadows + RTAO', { raytracing: { shadowSamples: 2, aoSamples: 4 } }]] },
-  { key: 'ssgi', group: 'Lighting', label: 'Global illumination (SSGI)', options: [['Off', { ssgi: false }], ['Half resolution', { ssgi: { scale: 0.5, slices: 1, steps: 8, intensity: 4 } }], ['Full resolution', { ssgi: { scale: 1, slices: 2, steps: 12, intensity: 6 } }]] },
+  { key: 'ssgi', group: 'Lighting', label: 'Global illumination (SSGI)', options: [['Off', { ssgi: false }], ['Half resolution', { ssgi: { scale: 0.5, slices: 1, steps: 8, intensity: 4 } }], ['Full resolution', { ssgi: { scale: 1, slices: 2, steps: 12, intensity: 6 } }], ['Denoised', { ssgi: { scale: 0.5, slices: 1, steps: 10, intensity: 5, denoise: true } }]] },
+  { key: 'vxgi', group: 'Lighting', label: 'Voxel GI (VXGI)', options: [['Off', { vxgi: false }], ['64³ Voxels', { vxgi: { resolution: 64, coneCount: 3, intensity: 1.2 } }], ['128³ Voxels', { vxgi: { resolution: 128, coneCount: 4, intensity: 1.35 } }]] },
   { key: 'lamps', group: 'Lighting', label: 'Dynamic point light pool', options: [['2', { lampLights: { dynamic: 2, baked: 0 } }], ['4', { lampLights: M.lampLights }], ['10', { lampLights: H.lampLights }], ['16', { lampLights: { dynamic: 10, baked: 6 } }]] },
   { key: 'skySpecular', group: 'Lighting', label: 'Sky specular reflection', options: [['Off', { skySpecular: false }], ['On', { skySpecular: true }]] },
   { key: 'reflect', group: 'Reflections', label: 'Planar reflection', options: [['Off', { reflect: false }], ['Half resolution', { reflect: { scale: 0.5 } }], ['Full resolution', { reflect: { scale: 1 } }]] },
-  { key: 'ssr', group: 'Reflections', label: 'Screen-space reflections (SSR)', options: [['Off', { ssr: false }], ['Half resolution', { ssr: { scale: 0.5, quality: 0.4, maxDistance: 12 } }], ['Full resolution', { ssr: { scale: 1, quality: 0.65, maxDistance: 20 } }]] },
+  { key: 'ssr', group: 'Reflections', label: 'Screen-space reflections (SSR)', options: [['Off', { ssr: false }], ['Half resolution', { ssr: { scale: 0.5, quality: 0.4, maxDistance: 12 } }], ['Full resolution', { ssr: { scale: 1, quality: 0.65, maxDistance: 20 } }], ['Stochastic GGX + Denoise', { ssr: { scale: 0.5, quality: 0.5, maxDistance: 18, stochastic: true, denoise: true } }]] },
   { key: 'fog', group: 'Atmosphere', label: 'Height fog', options: [['Off', { fog: false }], ['On', { fog: true }]] },
   { key: 'volumetricFog', group: 'Atmosphere', label: '3D Volumetric fog', options: [['Off', { volumetricFog: false }], ['Half resolution', { volumetricFog: { scale: 0.5, blur: 2.0, intensity: 1.0 } }], ['High resolution', { volumetricFog: { scale: 0.75, blur: 1.5, intensity: 1.0 } }]] },
   { key: 'godrays', group: 'Atmosphere', label: 'Volumetric god rays', options: [['Off', { godrays: false }], ['Screen-space shafts', { godrays: { mode: 'screen', strength: 0.55 } }], ['Shadow-map raymarched', { godrays: { mode: 'shadow', strength: 0.65 } }]] },
   { key: 'dust', group: 'Atmosphere', label: 'Airborne dust', options: [['Off', { dust: 0 }], ['Half', { dust: 0.5 }], ['Full', { dust: 1 }]] },
   { key: 'clouds', group: 'Atmosphere', label: 'Clouds', options: [['Off', { clouds: false }], ['On', { clouds: true }]] },
-  { key: 'aa', group: 'Post effects', label: 'Anti-aliasing', options: [['None', { aa: 'none', msaa: false }], ['4× MSAA', { aa: 'none', msaa: true }], ['FXAA + 4× MSAA', { aa: 'fxaa', msaa: true }], ['SMAA', { aa: 'smaa', msaa: false }], ['Temporal (TRAA)', { aa: 'traa', msaa: false }]] },
+  { key: 'aa', group: 'Post effects', label: 'Anti-aliasing', options: [['None', { aa: 'none', msaa: false }], ['4× MSAA', { aa: 'none', msaa: true }], ['FXAA + 4× MSAA', { aa: 'fxaa', msaa: true }], ['SMAA', { aa: 'smaa', msaa: false }], ['Temporal (TRAA)', { aa: 'traa', msaa: false }], ['Temporal Upscale (TAAU)', { aa: 'taau', msaa: false }]] },
   { key: 'bloom', group: 'Post effects', label: 'Bloom', options: [['Off', { bloom: false }], ['On', { bloom: true }]] },
   { key: 'lensflare', group: 'Post effects', label: 'Lens flare', options: [['Off', { lensflare: false }], ['On', { lensflare: { threshold: 0.6, ghostSamples: 4 } }]] },
   { key: 'dof', group: 'Post effects', label: 'Depth of field (Bokeh)', options: [['Off', { dof: false }], ['On', { dof: { focusDistance: 12, focalLength: 10, bokehScale: 1.5 } }]] },
@@ -161,7 +162,7 @@ export const optionId = (label) => label.toLowerCase().replace(/[^a-z0-9]+/g, '-
 
 const UNSET = {
   cascades: 1, motionBlur: false, skySpecular: true, contact: false, reflect: false, raytracing: false,
-  volumetricFog: false, ssgi: false, ssr: false, godrays: false, lensflare: false, dof: false, chromaticAberration: false, shadowFar: undefined,
+  volumetricFog: false, ssgi: false, vxgi: false, ssr: false, godrays: false, lensflare: false, dof: false, chromaticAberration: false, shadowFar: undefined,
 };
 
 /** Applies `?g.<key>=<optionId>` overrides from `query` onto `preset`. Returns `{ quality, changed }`. */

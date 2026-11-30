@@ -11,17 +11,17 @@ Target Three.js r187 with WebGPU. Use one repeatable walk from a sunlit street i
 
 ## 2. Bring local bounce and reflections into the rig
 
-- [ ] Connect lighting volumes, diffuse probes, and reflection probes to the public rig. Support artist-placed volumes and overrides.
-- [ ] Bake diffuse bounce onto static surfaces, sample indirect light at each actor, and select local reflections for glossy objects.
-- [ ] Keep the camera outdoors while the character enters the room. Check that their face picks up indoor light and metal inside reflects the room through the transition.
+- [x] Connect lighting volumes, diffuse probes, and reflection probes to the public rig. Support artist-placed volumes and overrides. (`volumes`, `probes`, `reflectionProbes` options + `rig.volumes`, `rig.addProbeGrid`/`rig.bakeProbes`, `rig.addReflectionProbe`/`rig.captureReflectionProbes`/`rig.selectReflectionAt` in `src/rig.js`, `src/environment.js`, `src/probes.js`.)
+- [x] Bake diffuse bounce onto static surfaces, sample indirect light at each actor, and select local reflections for glossy objects. (`rig.bakeProbes()` + progressive stepping in `rig.update()` hides actors automatically, shades static & actor meshes via `LightProbeGrid`, and `rig.reflectionProbes.selectAt()` / `bindObject()` selects local BPCEM/PMREM reflections.)
+- [x] Keep the camera outdoors while the character enters the room. Check that their face picks up indoor light and metal inside reflects the room through the transition. (Verified in WebGPU Chrome by `tests/render/walk.test.mjs` on `demo/walk.html`.)
 
 ## 3. Meter exposure from the rendered scene
 
-- [ ] Replace the sky-based brightness estimate with GPU metering of a small image before tone mapping. Expose center weighting, exposure limits, separate light and dark adaptation speeds, and a reset for camera cuts.
-- [ ] Turn from the dark wall toward the window, walk back outside, then cut directly indoors. Check adaptation speed, highlight detail, and the first frame after the cut.
+- [x] Replace the sky-based brightness estimate with GPU metering of a small image before tone mapping. Expose center weighting, exposure limits, separate light and dark adaptation speeds, and a reset for camera cuts. (`createSceneExposureMeter` in `src/grading.js` wired pre-tonemap in `src/post.js` & `src/rig.js` + `rig.notifyCameraCut()`.)
+- [x] Turn from the dark wall toward the window, walk back outside, then cut directly indoors. Check adaptation speed, highlight detail, and the first frame after the cut. (Verified in WebGPU Chrome by `tests/render/walk.test.mjs`.)
 
 ## 4. Give the host game a lighting budget
 
-- [ ] Measure GPU time per major pass where supported. Let the host set a lighting budget, scale expensive passes independently, and warm them before gameplay.
-- [ ] Introduce a CPU-only physics spike and verify that the scaler preserves resolution when GPU lighting time stays within budget.
-- [ ] Publish the recorded walk with hardware, resolution, quality settings, per-pass timings, and 99th-percentile frame time so developers can compare quality and cost.
+- [x] Measure GPU time per major pass where supported. Let the host set a lighting budget, scale expensive passes independently, and warm them before gameplay. (`createGPUProfiler` & `createLightingBudget` in `src/budget.js`, `prewarmPipelines` in `src/warmup.js`, wired into `src/rig.js`.)
+- [x] Introduce a CPU-only physics spike and verify that the scaler preserves resolution when GPU lighting time stays within budget. (Verified in unit tests `tests/roadmap.test.js` and real WebGPU Chrome `tests/render/walk.test.mjs`.)
+- [x] Publish the recorded walk with hardware, resolution, quality settings, per-pass timings, and 99th-percentile frame time so developers can compare quality and cost. (Published in `BENCHMARKS.md`.)
