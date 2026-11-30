@@ -7,6 +7,8 @@ import {
   createGodraysEffect,
   createPost,
   QUALITY_PRESETS,
+  SETTINGS,
+  withSettings,
 } from '../src/index.js';
 
 function makeStubRenderer({ webgpu = true } = {}) {
@@ -83,5 +85,18 @@ describe('combined lighting context', () => {
     const input = float(1);
     expect(post.scenePass.contextNode.value.getAO(input, { material: { transparent: true } })).toBe(input);
     post.dispose();
+  });
+});
+
+describe('VXGI composite', () => {
+  it('keeps GTAO running under VXGI and holds VXGI presets near unit intensity', () => {
+    const { quality } = withSettings(QUALITY_PRESETS.high, new URLSearchParams('g.vxgi=64-voxels'));
+    const post = createPost(makeStubRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(50, 1, 0.1, 500), quality, { occlusion: new THREE.Scene() });
+    expect(post.vxgi).not.toBeNull();
+    expect(post.ao).not.toBeNull();
+    post.dispose();
+    for (const [, patch] of SETTINGS.find((s) => s.key === 'vxgi').options) {
+      if (patch.vxgi) expect(patch.vxgi.intensity).toBeLessThanOrEqual(1.1);
+    }
   });
 });

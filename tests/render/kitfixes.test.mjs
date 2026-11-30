@@ -52,3 +52,15 @@ test('ray tracing changes the frame on the High preset', async () => {
     assert.ok(diff > 4 * noise, `ray tracing changed the frame by ${diff}, noise floor ${noise}`);
   } finally { await off.page.close(); await on.page.close(); }
 });
+
+for (const extra of ['', '&g.ao=off']) {
+  test(`VXGI stays within 15% of the frame without it${extra && ' (GTAO off)'}`, async () => {
+    const off = await shoot(`scene=gallery&quality=high${extra}`);
+    const on = await shoot(`scene=gallery&quality=high&g.vxgi=64-voxels${extra}`);
+    try {
+      assert.deepEqual(on.problems(), []);
+      const ratio = mean(on.luma) / mean(off.luma);
+      assert.ok(ratio > 0.85 && ratio < 1.15, `VXGI frame is ${ratio}x the frame without it`);
+    } finally { await off.page.close(); await on.page.close(); }
+  });
+}

@@ -613,7 +613,7 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   lightingTerms: { ao: any[]; shadow: any[] };
   /** Adds a `createRayTracedLighting` controller's AO and shadow terms to the scene pass, or removes them with `null`. Idempotent. */
   setRayTracing(tracer: { aoNode(): any; shadowNode(): any } | null): void;
-  /** GTAO pass, or null when AO is off or SSGI/VXGI supplies occlusion instead. */
+  /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
   ao: any | null;
   /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
   prePass: any | null;

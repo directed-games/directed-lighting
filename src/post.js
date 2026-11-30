@@ -413,8 +413,9 @@ export function createPost(renderer, scene, camera, quality = {}, {
     installLightingContext();
   }
 
-  // SSGI and VXGI compute their own ambient occlusion term, so GTAO on top would darken twice.
-  const useAO = !!quality.ao && !useSSGI && !useVXGI;
+  // SSGI computes its own ambient occlusion term, so GTAO on top would darken twice. VXGI keeps GTAO:
+  // its voxel AO is too coarse for creases, and is only used when GTAO is not running.
+  const useAO = !!quality.ao && !useSSGI;
   const useContact = !!(quality.ao && quality.contact && sun);
   if (occlusion && (useAO || useContact)) {
     aoCamera = new THREE.PerspectiveCamera();
@@ -509,14 +510,18 @@ export function createPost(renderer, scene, camera, quality = {}, {
     vxgiPass = vxgi(depth, scenePass.getTextureNode('normal'), scene, camera, vxRes);
     vxgiPass.coneCount.value = vxCfg.coneCount ?? 3;
     vxgiPass.coneAngle.value = vxCfg.coneAngle ?? 40;
-    vxgiPass.giIntensity.value = vxCfg.intensity ?? 1.25;
+    vxgiPass.giIntensity.value = vxCfg.intensity ?? 1.0;
     vxgiPass.aoIntensity.value = vxCfg.aoIntensity ?? 0.9;
     vxgiPass.bounces = vxCfg.bounces ?? 1;
     vxgiPass.useTemporalFiltering = useTemporal;
     const vxGI = vxgiPass.getGINode();
     const vxAO = vxgiPass.getAONode();
     const albedo = scenePass.getTextureNode('diffuseColor');
-    colour = vec4(colour.rgb.mul(mix(float(1), vxAO.r, 0.55)).add(albedo.rgb.mul(vxGI.rgb)), colour.a);
+    // `getGINode()` is irradiance (mean cone radiance x PI); a Lambert surface reflects albedo / PI of it.
+    const bounce = albedo.rgb.mul(vxGI.rgb).div(Math.PI);
+    // With GTAO in the scene pass the frame is already occluded; the voxel AO would darken it twice.
+    const lit = aoPass ? colour.rgb : colour.rgb.mul(mix(float(1), vxAO.r, 0.55));
+    colour = vec4(lit.add(bounce), colour.a);
   }
 
   // Real-time Screen-Space Global Illumination (SSGI) + optional RecurrentDenoiseNode
@@ -733,7 +738,7 @@ export function createPost(renderer, scene, camera, quality = {}, {
     /** The AO and sun-shadow terms multiplied into the scene pass: GTAO then ray-traced; contact then ray-traced. */
     lightingTerms: { ao: aoTerms, shadow: shadowTerms },
     setRayTracing,
-    /** GTAO pass, or null when AO is off or SSGI/VXGI supplies occlusion instead. */
+    /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
     ao: aoPass,
     /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
     prePass,
