@@ -11,7 +11,7 @@ export function resolveSceneOptions(sceneMeta, preset, query) {
     sky: sceneMeta.sky || {},
     daylight: sceneMeta.daylight || {},
     tourSweep: sceneMeta.tourSweep !== false,
-    exposureMeter: meter && query.get('meter') !== '0'
+    exposureMeter: meter && meter.enabled !== false && query.get('meter') !== '0'
       ? { enabled: true, ...(meter === true ? {} : meter) }
       : null,
     volumeEffects: sceneMeta.volumeEffects === true,

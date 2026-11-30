@@ -317,3 +317,24 @@ test('a missing asset fails loudly with the fix', async () => {
     /Missing demo asset .*npm run assets/,
   );
 });
+
+test('exposure adapts: darker outside, brighter inside', async () => {
+  // No `still=1` and no `meter=0`: the GPU meter runs on real frame time and each camera button is a cut.
+  const { page, problems } = await openPage('/', 'scene=the-room&quality=high&fsr=0');
+  try {
+    const gainAt = async (label) => {
+      await page.getByRole('button', { name: label, exact: true }).click();
+      await renderFrames(page, 90);
+      return page.evaluate(() => window.__directedLighting.post.exposureMeter.readbackAsync());
+    };
+    const threshold = await gainAt('Threshold');
+    const bounce = await gainAt('Bounce');
+    console.log(`# meter gain: threshold ${threshold.gain.toFixed(3)} (target ${threshold.targetGain.toFixed(3)}), bounce ${bounce.gain.toFixed(3)} (target ${bounce.targetGain.toFixed(3)})`);
+    assert.ok(threshold.frame > 10, 'the GPU meter did not run');
+    assert.ok(threshold.gain < bounce.gain, `threshold ${threshold.gain}, bounce ${bounce.gain}`);
+    assert.ok(threshold.gain >= 0.34 && bounce.gain <= 3.01, `gains left [0.35, 3.0]: ${threshold.gain}, ${bounce.gain}`);
+    assert.deepEqual(problems(), []);
+  } finally {
+    await page.close();
+  }
+});

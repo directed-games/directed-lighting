@@ -5,6 +5,9 @@ import { SCENES } from '../demo/scenes/index.js';
 import { resolveSceneOptions } from '../demo/host/sceneOptions.js';
 import { assetPaths, createAssetLoader, AssetMissingError } from '../demo/assets.js';
 import { createBounceScheduler } from '../demo/host/bounce.js';
+import { applyVolumeSample } from '../demo/host/volumes.js';
+import { createLightingContext } from '../src/index.js';
+import { THE_ROOM_META } from '../demo/scenes/theRoom.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../demo/assets.manifest.json', import.meta.url), 'utf8'));
 
@@ -66,6 +69,29 @@ describe('demo scene options', () => {
   it('turns the meter off with ?meter=0 and on with defaults for true', () => {
     expect(resolveSceneOptions({ exposureMeter: true }, QUALITY_PRESETS.high, q('')).exposureMeter).toEqual({ enabled: true });
     expect(resolveSceneOptions({ exposureMeter: { maxGain: 3 } }, QUALITY_PRESETS.high, q('meter=0')).exposureMeter).toBeNull();
+  });
+});
+
+describe('demo volume effects', () => {
+  const q = (s) => new URLSearchParams(s);
+  it('treats exposureMeter: { enabled: false } as off', () => {
+    expect(resolveSceneOptions({ exposureMeter: { enabled: false, maxGain: 3 } }, QUALITY_PRESETS.high, q('')).exposureMeter).toBeNull();
+  });
+  it('asks The Room for the meter and volume effects', () => {
+    expect(THE_ROOM_META.exposureMeter).toEqual({ minGain: 0.35, maxGain: 3.0 });
+    expect(THE_ROOM_META.volumeEffects).toBe(true);
+  });
+  it('scales fog from the scene base and leaves the tint alone for a neutral sample', () => {
+    const sky = { uniforms: { fogScale: { value: 1 } } }, ctx = createLightingContext();
+    const before = ctx.probeTint.value.clone();
+    applyVolumeSample({ fogDensityScale: 0.2, indirectTint: '#ffffff', indirectIntensity: 1 }, { sky, ctx, baseFogScale: 2 });
+    expect(sky.uniforms.fogScale.value).toBeCloseTo(0.4);
+    expect(ctx.probeTint.value.equals(before)).toBe(true);
+  });
+  it('applies an indirect tint and intensity', () => {
+    const sky = { uniforms: { fogScale: { value: 1 } } }, ctx = createLightingContext();
+    applyVolumeSample({ indirectTint: '#ff8000', indirectIntensity: 0.5 }, { sky, ctx });
+    expect(ctx.probeTint.value.r).toBeCloseTo(0.5);
   });
 });
 

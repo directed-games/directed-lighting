@@ -43,6 +43,8 @@ export const THE_ROOM_META = {
   },
   daylight: { config: { keys } },
   tourSweep: false,
+  exposureMeter: { minGain: 0.35, maxGain: 3.0 },
+  volumeEffects: true,
   cameras: ROOM_CAMERAS,
 };
 
@@ -237,7 +239,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   if (volumetricScene) volumetricScene.add(dust.mesh);
 
   const volumes = createLightingVolumes({
-    zones: [{ id: 'room', box: [X0, 0, Z0, X1, H, Z1], fade: 0.6, exposure: 1 }],
+    zones: [{ id: 'room', box: [X0, 0, Z0, X1, H, Z1], fade: 0.6, exposure: 1, fogDensityScale: 0.2 }],
   });
 
   // --- Assets -----------------------------------------------------------------------------------

@@ -51,6 +51,7 @@ import { SCENES, resolveScene } from './scenes/index.js';
 import { createAssetLoader } from './assets.js';
 import { resolveSceneOptions } from './host/sceneOptions.js';
 import { createBounceScheduler } from './host/bounce.js';
+import { applyVolumeSample } from './host/volumes.js';
 import assetManifest from './assets.manifest.json';
 
 const query = new URLSearchParams(location.search);
@@ -209,7 +210,10 @@ async function start() {
     upscale,
     mirror,
     context: ctx,
+    ...(opts.exposureMeter ? { exposureMeter: opts.exposureMeter } : {}),
   });
+  // The frame-metered exposure, for a scene that asked for it and a GPU that can run it.
+  const meter = opts.exposureMeter && post.exposureMeter && post.exposureMeter.supported ? post.exposureMeter : null;
   if (query.get('overlay')) post.setOverlay(query.get('overlay'));
   // `?vxgi=<n>` sets the live Voxel GI bounce strength (the F2 slider shows the same value).
   if (post.vxgiIntensity && query.has('vxgi') && Number.isFinite(+query.get('vxgi'))) {
@@ -222,6 +226,10 @@ async function start() {
   const contactGroup = contact.group('actors');
 
   const autoExposure = createAutoExposure({ minGain: 0.75, maxGain: 1.55, targetLuma: 0.45 });
+  // The F2 auto-exposure checkbox drives the meter for a scene that asked for it (on by default there).
+  const autoExposureControl = meter
+    ? { get enabled() { return meter.enabled; }, setEnabled: (on) => meter.setEnabled(on) }
+    : autoExposure;
   const autoScaler = createAutoScaler({ post, renderer, targetFps: 60, minScale: 0.5, maxScale: 1.0, enabled: false, context: ctx });
   const debugViews = createDebugViewController(scene);
   if (query.get('debug')) debugViews.setMode(query.get('debug'));
@@ -598,7 +606,7 @@ async function start() {
     sky,
     weather,
     mirror,
-    autoExposure,
+    autoExposure: autoExposureControl,
     autoScaler,
     debugViews,
     renderer,
@@ -611,6 +619,7 @@ async function start() {
       controls.update();
       if (cfg.hour != null) { daylight.setHour(cfg.hour); ui.syncHour(); }
       if (traced) traced.reset();
+      if (meter && meter.enabled) meter.notifyCut();
     },
     onWindChange: (v) => setWind({ strength: v, context: ctx }),
     onFrameCapChange: (cap) => { frameCap = cap; },
@@ -691,7 +700,11 @@ async function start() {
 
     const zoneSample = built.volumes ? built.volumes.sample(camera.position) : { exposure: 1, active: [] };
     activeZoneName = zoneSample.active.length ? zoneSample.active[zoneSample.active.length - 1].id : null;
-    if (autoExposure.enabled) {
+    if (opts.volumeEffects) applyVolumeSample(zoneSample, { sky, ctx, baseFogScale: activeScene.defaultFogScale ?? 1 });
+    if (meter && meter.enabled) {
+      meter.step(frameMs / 1000);
+      if (daylight.setAdaptation) daylight.setAdaptation(zoneSample.exposure);
+    } else if (autoExposure.enabled) {
       camera.getWorldDirection(camDir);
       const lookingAtSun = Math.max(0, camDir.dot(sky.sunDir)) * sky.uniforms.sunShown.value;
       const estLuma = (0.18 + sky.uniforms.air.value * 0.35 + lookingAtSun * 0.35) / zoneSample.exposure;
