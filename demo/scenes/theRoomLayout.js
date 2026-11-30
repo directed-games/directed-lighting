@@ -35,8 +35,13 @@ export const ROOM = {
     deskLamp: { at: [1.6, 0, -3.15], rotY: 2.29 },
     oilLamp: { at: [0.25, 0, -3.1], rotY: 0 },
     vase: { at: [0.4, 0, -2.55], rotY: 0 },
-    goblets: { at: [0.92, 0, -2.55], rotY: 0.4 },
+    goblets: { at: [0.1, 0, -2.62], rotY: 0.4 },
     deskBooks: { at: [0.95, 0, -3.2], rotY: 0.1 },
+    // Polished brass pan (scaled to 35 cm across) on its rim against the wall; `facing` is the normal of
+    // its inside, the half-way vector between the `desk` camera and the crossing of the window's middle
+    // bars (y 1.95, z -0.38; the bust stands in front of the lower panes as seen from the desk), so the
+    // pan shows a cross of bars against the sky.
+    pan: { at: [0.75, 0, -3.2], lift: 0.18, scale: 1.8, facing: [-0.18, 0.27, 0.95] },
     bustStand: { at: [-1.2, 0, -0.9], size: [0.34, 1.05, 0.34] },
     // Facing south, a little toward the window: from `shaft` the face is in three-quarter view, the window
     // light rakes across the window-side cheek and the terminator runs down the face.
@@ -63,7 +68,9 @@ export const ROOM = {
 };
 
 export const ROOM_CAMERAS = {
-  threshold: { label: 'Threshold', pos: [2.7, 1.6, 7.0], target: [-0.4, 1.2, -1.0] },
+  // Close on the open door: a large dark doorway framed by the facade and the cobbles, the room, the
+  // beam and a strip of the sun patch inside, the sunlit alley at the right.
+  threshold: { label: 'Threshold', pos: [2.0, 1.3, 6.5], target: [0.55, 0.95, -1.5] },
   // West of centre, so the camera sees the bust about 100 degrees from the window light: one side lit,
   // the other in the room's cool shadow, the terminator between.
   shaft: { label: 'Window Shaft', pos: [0.9, 1.85, 2.3], target: [-0.6, 0.7, -1.7] },

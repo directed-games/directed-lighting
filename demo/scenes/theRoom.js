@@ -7,7 +7,7 @@
 // surfaces and props are Poly Haven CC0 assets fetched by `npm run assets`. Without an asset loader
 // (unit tests in Node) the shell is built with flat colours, no props, and `ready` is already resolved.
 import * as THREE from 'three/webgpu';
-import { lights, positionWorld, normalWorld, texture, normalMap, select, vec3, vec4, uniform, mix, luminance } from 'three/tsl';
+import { lights, positionWorld, normalWorld, texture, normalMap, select, vec3, vec4, uniform, mix, luminance, cameraViewMatrix, modelNormalMatrix } from 'three/tsl';
 import {
   DAY,
   SUN_SHADOW,
@@ -158,11 +158,11 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
   scene.add(probeGrid);
   // Brass and the oil lamp reflect the room through a local probe captured after each bake.
   // The host binds the capture as each prop's plain envMap (no box projection), so it is taken where the
-  // props stand, above the desk: from the middle of the room the window lay in another direction and the
+  // props stand, above the desk by the brass pan: from the middle of the room the window lay in another direction and the
   // brass showed plaster where the window should be. `far` reaches past the sky dome (5 km): at 60 m the
   // capture left the sky out, so the window held black.
   const reflectionProbe = createReflectionProbe({
-    id: 'room', position: [0.6, 1.15, -2.3], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 256, near: 0.1, far: 6000, pmrem: true,
+    id: 'room', position: [0.75, 0.97, -3.02], boxMin: [-2.5, 0, -3.5], boxMax: [2.5, 3.4, 3.5], size: 256, near: 0.1, far: 6000, pmrem: true,
   });
   const reflective = [];
 
@@ -315,7 +315,7 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     for (const m of Object.values(mats)) texturize(m, byKind[m.userData.surface], SURFACES[m.userData.surface]);
 
     const ids = ['metal_office_desk', 'desk_lamp_arm_01', 'vintage_oil_lamp', 'brass_vase_01', 'brass_goblets',
-      'book_encyclopedia_set_01', 'marble_bust_01', 'ArmChair_01', 'wooden_bookshelf_worn', 'wall_clock', 'fancy_picture_frame_01'];
+      'book_encyclopedia_set_01', 'marble_bust_01', 'ArmChair_01', 'wooden_bookshelf_worn', 'wall_clock', 'fancy_picture_frame_01', 'brass_pan_01'];
     const models = Object.fromEntries((await Promise.all(ids.map((id) => assets.model(id)))).map((m, i) => [ids[i], m]));
     const onDesk = (p) => ({ ...p, at: [p.at[0], DESK_TOP, p.at[2]] });
     place(models.metal_office_desk, P.desk);
@@ -324,6 +324,9 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
     models.vintage_oil_lamp.traverse((o) => { if (o.isMesh && /flame/i.test(o.material.name)) flameMesh = o; });
     place(models.brass_vase_01, onDesk(P.vase), { reflective: true });
     place(models.brass_goblets, onDesk(P.goblets), { reflective: true });
+    // A polished pan stood on its rim against the wall, its flat inside turned to mirror the window into
+    // the `desk` camera: the round, tarnished vase and goblets put the window at their silhouettes.
+    place(models.brass_pan_01, { at: [P.pan.at[0], DESK_TOP + P.pan.lift, P.pan.at[2]], facing: P.pan.facing, scale: P.pan.scale }, { reflective: true, mirror: true });
     place(models.book_encyclopedia_set_01, onDesk(P.deskBooks));
     for (const shelf of P.shelfBooks) place(models.book_encyclopedia_set_01.clone(), shelf);
     place(models.marble_bust_01, { at: [S.at[0], S.size[1], S.at[2]], rotY: P.bust.rotY });
@@ -400,9 +403,18 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
    * `reflective` prop keeps full environment intensity (the host binds the room's reflection probe to it)
    * and is left out of the sky cut.
    */
-  function place(model, { at, rotY = 0 }, { reflective: shiny = false, emitter = null, glow = '#ffffff', level = 1 } = {}) {
+  function place(model, { at, rotY = 0, facing = null, scale = 1 }, { reflective: shiny = false, mirror = false, emitter = null, glow = '#ffffff', level = 1 } = {}) {
     model.position.set(...at);
     model.rotation.y = rotY;
+    model.scale.setScalar(scale);
+    if (facing) {
+      // Stand the model up: its +y (a pan's inside) along `facing`, its -z (the handle) as near up as
+      // that allows.
+      const n = new THREE.Vector3(...facing).normalize();
+      const u = UP.clone().addScaledVector(n, -n.dot(UP)).normalize();
+      const z = u.clone().negate();
+      model.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(n, z), n, z));
+    }
     scene.add(model);
     // An emitter (the lamp bulb, the oil-lamp flame) is set to a warm glow that does not clip, before the
     // kit sorts glowing meshes, and casts no shadow: the practical's light sits inside it.
@@ -428,6 +440,23 @@ export function buildTheRoomScene({ scene, volumetricScene, sky, env, quality, c
         // variation. (A chrome ball with the same probe shows the window and the barred patch sharply; on
         // the brass, from `desk`, the window falls near the props' silhouettes and the patina hides it.)
         if (shiny && m.metalnessMap && !/glass|flame/i.test(m.name)) m.roughness = 0.2;
+        // The mirror prop is polished flat: no colour, roughness, metal or normal map, so the scorch marks,
+        // patina and dents do not break the window's reflection up.
+        if (mirror) {
+          m.roughnessMap = null;
+          m.roughness = 0.03;
+          // The scan's metal map marks the worn inside as dull, non-metal: polished, it is all metal.
+          m.metalnessMap = null;
+          m.metalness = 1;
+          // Its colour map is a scorched, grey pan bottom; polished brass is one even colour.
+          m.map = null;
+          m.color.set('#e9c27c');
+          m.normalMap = null;
+          // The scan's bottom is not quite flat and its smoothed normals bowed the window's bars: the
+          // inside shades as the flat face it is (the pan's own up axis, in view space).
+          m.normalNode = cameraViewMatrix.mul(vec4(modelNormalMatrix.mul(vec3(0, 1, 0)), 0)).xyz.normalize();
+          m.needsUpdate = true;
+        }
         if (!shiny) interiorMaterials.add(m);
       }
     });

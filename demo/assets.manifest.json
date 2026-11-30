@@ -169,6 +169,43 @@
 			]
 		},
 		{
+			"id": "brass_pan_01",
+			"type": "model",
+			"resolution": "1k",
+			"files": [
+				{
+					"path": "models/brass_pan_01/brass_pan_01_1k.gltf",
+					"url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/brass_pan_01/brass_pan_01_1k.gltf",
+					"size": 2676,
+					"md5": "4baf504c0b665858296de702f93beda5"
+				},
+				{
+					"path": "models/brass_pan_01/textures/brass_pan_01_diff_1k.jpg",
+					"url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/brass_pan_01/brass_pan_01_diff_1k.jpg",
+					"size": 595029,
+					"md5": "50d7fe9790c6ad162674e7b536ff3e49"
+				},
+				{
+					"path": "models/brass_pan_01/textures/brass_pan_01_nor_gl_1k.jpg",
+					"url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/brass_pan_01/brass_pan_01_nor_gl_1k.jpg",
+					"size": 359170,
+					"md5": "a17f5ad48de5a433b793de3868580dc1"
+				},
+				{
+					"path": "models/brass_pan_01/textures/brass_pan_01_arm_1k.jpg",
+					"url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/brass_pan_01/brass_pan_01_arm_1k.jpg",
+					"size": 549721,
+					"md5": "3a01028fb8d35b065a02ed4f0e3a2414"
+				},
+				{
+					"path": "models/brass_pan_01/brass_pan_01.bin",
+					"url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/brass_pan_01/brass_pan_01.bin",
+					"size": 109336,
+					"md5": "3099c59ef46a50380487ad9b92d4dfbd"
+				}
+			]
+		},
+		{
 			"id": "brass_vase_01",
 			"type": "model",
 			"resolution": "1k",
