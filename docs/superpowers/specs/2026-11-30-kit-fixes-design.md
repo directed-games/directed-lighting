@@ -81,7 +81,9 @@ but nothing calls it, and it only accepts compressed textures.
 - Blur in two passes, `depthAwareBlur(x, depth, vec2(1, 0), camera)` then `vec2(0, 1)`, each through a
   texture node at the god-ray resolution scale.
 - Pass `depthAwareBlend` a texture for the scene colour (`convertToTexture`) and the blurred texture
-  for the rays. `strength` moves into `blendColor` (`tint × strength`), so both stay live uniforms.
+  for the rays. `strength` scales the blurred ray weight inside the last blur texture and `tint` is
+  the `blendColor`, so both stay live uniforms. (As built: `depthAwareBlend` mixes the scene towards
+  `blendColor` by the ray weight, so scaling the colour by strength would darken the scene.)
 - `createGodraysEffect` keeps its return shape `{ node, godraysNode, strength, tint }`.
 - `createPost` is unchanged apart from what the wrapper needs; `canShadowRaymarch` stays as is.
 
@@ -116,8 +118,9 @@ but nothing calls it, and it only accepts compressed textures.
   (albedo, normal, ORMH), choosing the compressed or plain helper by texture kind. A stacked pair is
   read as `texture(array, uv).depth(layer)`; a pair that cannot stack keeps today's two reads. Stacked
   arrays are cached per texture pair so materials sharing layers share the array.
-- Originals are not disposed: `userData.trace` (path tracer stand-in) still points at them. The
-  material disposes the arrays it created.
+- Originals are not disposed: `userData.trace` (path tracer stand-in) still points at them. Arrays
+  are reference-counted per texture pair and disposed with the last material that uses them.
+  `material.userData.stacked = { albedo, normal, ormh }` records the array used for each map.
 - Result: 6 samplers → 3 for a matching two-layer material; Ultra on `sanctuary-stone` goes 17 → 14.
 - `inspectMaterials` counts an array as one sampler.
 - New export: module, `src/shaders/index.js`, `src/index.js`, `types/index.d.ts`.

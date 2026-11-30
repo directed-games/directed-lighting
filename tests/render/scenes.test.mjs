@@ -33,6 +33,7 @@ const CASES = [
   ['gallery', 'high', 'overlay=false-color'],
   ['gallery', 'high', 'debug=pbr-validator'],
   ['gallery', 'high', 'tone=neutral'],
+  ['fog-monolith', 'ultra'],
   ['cathedral', 'high', 'g.godrays=shadow-map-raymarched&g.cascades=one-map'],
 ];
 

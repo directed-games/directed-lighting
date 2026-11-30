@@ -10,6 +10,10 @@ import {
   SETTINGS,
   withSettings,
   stackTextures,
+  createLayeredSurfaceMaterial,
+  makeVariationTexture,
+  createLightingContext,
+  inspectMaterials,
 } from '../src/index.js';
 
 function makeStubRenderer({ webgpu = true } = {}) {
@@ -124,5 +128,41 @@ describe('stackTextures', () => {
     expect(stackTextures([tex(4, 1), tex(4, 1, THREE.SRGBColorSpace)])).toBeNull();
     expect(stackTextures([new THREE.CompressedTexture([], 4, 4), tex(4, 1)])).toBeNull();
     expect(stackTextures([])).toBeNull();
+  });
+});
+
+describe('layered surface texture arrays', () => {
+  const tex = (size) => new THREE.DataTexture(new Uint8Array(size * size * 4).fill(128), size, size);
+  const layer = (size) => ({ albedo: tex(size), normal: tex(size), ormh: tex(size) });
+  const reads = (m) => {
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(new THREE.BoxGeometry(), m));
+    return inspectMaterials(scene).materials[0].customNodeTextures;
+  };
+  const build = (layerA, layerB) => createLayeredSurfaceMaterial({ layerA, layerB, variation: makeVariationTexture(32), quality: { parallax: 4, tilingBreak: true }, context: createLightingContext() });
+
+  it('spends three fewer samplers when both layers match', () => {
+    expect(reads(build(layer(8), layer(16))) - reads(build(layer(8), layer(8)))).toBe(3);
+  });
+  it('shares one array between materials built from the same layers', () => {
+    const a = layer(8), b = layer(8);
+    const first = build(a, b).userData.stacked, second = build(a, b).userData.stacked;
+    expect(first.albedo.isDataArrayTexture).toBe(true);
+    expect(second.albedo).toBe(first.albedo);
+    expect(second.normal).toBe(first.normal);
+    expect(second.ormh).toBe(first.ormh);
+  });
+  it('falls back to separate reads when the layers differ in size', () => {
+    expect(build(layer(8), layer(16)).userData.stacked).toEqual({ albedo: null, normal: null, ormh: null });
+  });
+  it('builds with the same texture in both layers and stacks nothing', () => {
+    const a = layer(8);
+    const m = build(a, a);
+    expect(m.colorNode).toBeTruthy();
+    expect(m.userData.stacked).toEqual({ albedo: null, normal: null, ormh: null });
+  });
+  it('keeps the path tracer stand-in on the original texture', () => {
+    const a = layer(8);
+    expect(build(a, layer(8)).userData.trace.map).toBe(a.albedo);
   });
 });

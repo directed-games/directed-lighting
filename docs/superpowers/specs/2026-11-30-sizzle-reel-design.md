@@ -197,10 +197,10 @@ between sides, plus an amplified difference map) before it was allowed into the 
 | Depth of field with a 1.6 m focal range | 3.5 | Standalone wipe (preset range of 10 m barely blurs) |
 | Anti-aliasing | 1.4 (edges only) | Wipe with a 2× punch-in |
 | SSGI, GTAO, contact, shadow map/cascades, god rays individually | 0.2–5.6 | Too subtle alone: shown together as one "Lighting + shadows" wipe (6.1), every flipped row listed on screen |
-| Hybrid BVH ray tracing | 0.01–0.02 in every scene | **Not shown**: no visible effect in the demo |
-| Voxel GI (VXGI) 128³ | 44–59 | **Not shown**: blows the frame out to near-white |
-| God rays, shadow-map raymarched | — | **Not shown**: throws a TSL error (`blendNode.sample is not a function`) and renders black; screen-space shafts are used instead |
-| Ultra on fog-monolith | — | 17 samplers > 16: tiers shot uses the neon alley, which validates at every preset |
+| Hybrid BVH ray tracing | 0.01–0.02 in every scene | **Not shown** in this cut. Fixed since (kit fixes, 2026-11-30): its context was overwritten by GTAO and contact shadows; it now measures 3.7 on the gallery at High |
+| Voxel GI (VXGI) 128³ | 44–59 | **Not shown** in this cut. Fixed since: the composite lacked the Lambert 1/π; the frame is now 1.11× the frame without it on the gallery (was 1.29×) |
+| God rays, shadow-map raymarched | — | **Not shown** in this cut (TSL error `blendNode.sample is not a function`, black frame). Fixed since: rewired to the r187 blur and blend helpers; differs from off by 8.7 in the cathedral with a single-map sun |
+| Ultra on fog-monolith | — | 17 samplers > 16: tiers shot uses the neon alley, which validates at every preset. Fixed since: the layered material stacks its two layers into arrays and Ultra validates |
 
 The three features not shown still appear on the end-card options screen, because they are rows in the
 menu; they are reported to the user as bugs to fix before publishing.

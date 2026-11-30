@@ -9,7 +9,7 @@
 // - Full height-blended dual-PBR layered surface material (`createLayeredSurfaceMaterial`)
 import * as THREE from 'three/webgpu';
 import {
-  Fn, uniform, uv, texture, vec2, vec3, vec4, float, mix, smoothstep, clamp, max, min, dot, cross,
+  Fn, uniform, uv, texture, vec2, vec3, vec4, float, int, mix, smoothstep, clamp, max, min, dot, cross,
   normalize, inverseSqrt, dFdx, dFdy, positionView, positionWorld, normalView, normalWorld,
   vertexColor, normalMap, sin, cos, sign, step, faceDirection, exp2, pow,
 } from 'three/tsl';
@@ -123,6 +123,13 @@ export function makeVariationTexture(size = 256) {
 }
 
 /** Computes view direction in tangent space from screen derivatives (no vertex tangent attribute needed). */
+/**
+ * A map source is a texture, or a function `(uv) => textureNode` that reads one (for example one layer
+ * of an array texture). The read helpers below accept either, and chain `.grad()` / `.level()` /
+ * `.bias()` on what it returns.
+ */
+const sampleOf = (map) => (typeof map === 'function' ? map : (at) => texture(map, at));
+
 export const tangentView = Fn(([coords]) => {
   const dp1 = dFdx(positionView), dp2 = dFdy(positionView), d1 = dFdx(coords), d2 = dFdy(coords);
   const n = normalView.normalize();
@@ -143,7 +150,7 @@ export function parallaxOcclusion(heightTexture, coords, depthUV, steps, strengt
   let at = coords, hit = float(0);
   for (let i = 0; i < steps; i++) {
     const layer = (i + 0.5) / steps;
-    const depth = float(1).sub(texture(heightTexture, at).level(1).a);
+    const depth = float(1).sub(sampleOf(heightTexture)(at).level(1).a);
     const under = depth.lessThan(layer).toFloat();
     hit = max(hit, under);
     at = mix(coords.sub(shift.mul((i + 1) / steps)), at, hit);
@@ -159,7 +166,10 @@ export function tilingBreakRead(uvNode, gx, gy, variation, { cellScale = 14, wor
   const k = texture(variation, uvNode.div(cellScale).add(positionWorld.y.mul(worldYFactor))).level(3).g.mul(5);
   const cell = k.floor(), f = smoothstep(0.2, 0.8, k.fract());
   const offA = sin(vec2(3, 7).mul(cell)), offB = sin(vec2(3, 7).mul(cell.add(1)));
-  return (map) => mix(texture(map, uvNode.add(offA)).grad(gx, gy), texture(map, uvNode.add(offB)).grad(gx, gy), f);
+  return (map) => {
+    const read = sampleOf(map);
+    return mix(read(uvNode.add(offA)).grad(gx, gy), read(uvNode.add(offB)).grad(gx, gy), f);
+  };
 }
 
 /**
@@ -267,6 +277,33 @@ export function stackTextures(textures, name = 'stacked-array') {
   return t;
 }
 
+// Arrays stacked from a pair of layer textures, shared by every material built from the same pair
+// and disposed when the last of those materials is. Keyed on the first texture, then the second.
+const stackedPairs = new WeakMap();
+
+/** Returns the shared `{ array, refs }` entry for stacking `a` over `b`, or null if they cannot stack. */
+function acquireStackedPair(a, b, name) {
+  if (!a || !b || a === b || !a.isTexture || !b.isTexture) return null;
+  let byB = stackedPairs.get(a);
+  let entry = byB && byB.get(b);
+  if (!entry) {
+    const array = a.isCompressedTexture ? stackCompressedTextures([a, b], name) : stackTextures([a, b], name);
+    if (!array) return null;
+    entry = { array, refs: 0 };
+    if (!byB) stackedPairs.set(a, (byB = new WeakMap()));
+    byB.set(b, entry);
+  }
+  entry.refs++;
+  return entry;
+}
+
+function releaseStackedPair(a, b, entry) {
+  if (--entry.refs > 0) return;
+  entry.array.dispose();
+  const byB = stackedPairs.get(a);
+  if (byB && byB.get(b) === entry) byB.delete(b);
+}
+
 /**
  * Hot-core emissive PBR material (white-hot center facing camera, saturated color at grazing rim).
  * Scales with `context.surface.neon` and optionally switches off in daylight when `nightOnly: true`.
@@ -329,28 +366,47 @@ export function createLayeredSurfaceMaterial({
 
   const tileA = layerA.tile || S.repeat;
   let uvA = metres.div(tileA);
+  // WebGPU allows 16 samplers per shader stage and each texture costs one. When both layers carry a
+  // matching map, the two are stacked into one array and read with `.depth(0)` / `.depth(1)`, which
+  // takes a two-layer surface from six samplers to three. A pair that cannot stack keeps two reads.
+  const srcA = { albedo: layerA.albedo, normal: layerA.normal || null, ormh: layerA.ormh || null };
+  const srcB = layerB ? { albedo: layerB.albedo, normal: layerB.normal || null, ormh: layerB.ormh || null } : null;
+  const stacked = { albedo: null, normal: null, ormh: null };
+  const stackedEntries = [];
+  if (layerB) {
+    for (const key of ['albedo', 'normal', 'ormh']) {
+      const entry = acquireStackedPair(layerA[key], layerB[key], `${name}-${key}-layers`);
+      if (!entry) continue;
+      const { array } = entry;
+      stackedEntries.push({ a: layerA[key], b: layerB[key], entry });
+      stacked[key] = array;
+      srcA[key] = (at) => texture(array, at).depth(int(0));
+      srcB[key] = (at) => texture(array, at).depth(int(1));
+    }
+  }
+
   const steps = quality.parallax && layerA.hasHeight !== false ? quality.parallax : 0;
-  if (steps && layerA.ormh) {
-    uvA = parallaxOcclusion(layerA.ormh, uvA, S.parallaxDepth / tileA, steps, ctx.surface.parallax);
+  if (steps && srcA.ormh) {
+    uvA = parallaxOcclusion(srcA.ormh, uvA, S.parallaxDepth / tileA, steps, ctx.surface.parallax);
   }
 
   const gx = dFdx(metres.div(tileA)).mul(ctx.mip.scale);
   const gy = dFdy(metres.div(tileA)).mul(ctx.mip.scale);
   const read = quality.tilingBreak
     ? tilingBreakRead(uvA, gx, gy, varTex)
-    : (map) => texture(map, uvA).grad(gx, gy);
+    : (map) => sampleOf(map)(uvA).grad(gx, gy);
 
-  const albA = read(layerA.albedo);
-  const nrmA = layerA.normal ? read(layerA.normal) : vec4(0.5, 0.5, 1, 1);
-  const ormA = layerA.ormh ? read(layerA.ormh) : vec4(1, 0.8, 0, 0.5);
+  const albA = read(srcA.albedo);
+  const nrmA = srcA.normal ? read(srcA.normal) : vec4(0.5, 0.5, 1, 1);
+  const ormA = srcA.ormh ? read(srcA.ormh) : vec4(1, 0.8, 0, 0.5);
 
   const flatA = layerA.flat || 0;
-  const baseA = flatA ? mix(albA.rgb, texture(layerA.albedo, uvA).level(7).rgb, flatA) : albA.rgb;
+  const baseA = flatA ? mix(albA.rgb, sampleOf(srcA.albedo)(uvA).level(7).rgb, flatA) : albA.rgb;
   const fineOrm = (orm, map, at, flat) =>
     flat && map
-      ? vec4(mix(orm.r, float(1), flat), orm.g, orm.b, clamp(orm.a.sub(texture(map, at).level(6).a).mul(1.6).add(0.55), 0, 1))
+      ? vec4(mix(orm.r, float(1), flat), orm.g, orm.b, clamp(orm.a.sub(sampleOf(map)(at).level(6).a).mul(1.6).add(0.55), 0, 1))
       : orm;
-  const ormAf = fineOrm(ormA, layerA.ormh, uvA, flatA);
+  const ormAf = fineOrm(ormA, srcA.ormh, uvA, flatA);
 
   const uTint = uniform(new THREE.Color(tint));
   let albedo = baseA.mul(uTint).mul(vec3(...(layerA.gain || [1, 1, 1])));
@@ -360,17 +416,17 @@ export function createLayeredSurfaceMaterial({
   if (layerB) {
     const tileB = layerB.tile || S.repeat;
     const uvB = metres.div(tileB);
-    const albB = texture(layerB.albedo, uvB).bias(ctx.mip.bias);
-    const nrmB = layerB.normal ? texture(layerB.normal, uvB).bias(ctx.mip.bias) : vec4(0.5, 0.5, 1, 1);
-    const ormB = layerB.ormh ? texture(layerB.ormh, uvB).bias(ctx.mip.bias) : vec4(1, 0.8, 0, 0.5);
+    const albB = sampleOf(srcB.albedo)(uvB).bias(ctx.mip.bias);
+    const nrmB = srcB.normal ? sampleOf(srcB.normal)(uvB).bias(ctx.mip.bias) : vec4(0.5, 0.5, 1, 1);
+    const ormB = srcB.ormh ? sampleOf(srcB.ormh)(uvB).bias(ctx.mip.bias) : vec4(1, 0.8, 0, 0.5);
     const amount = uniform(blendAmount);
     const r = clamp(vertexColor().r.add(amount).add(macro.b.sub(0.5).mul(S.variationMix).mul(ctx.surface.detail)), 0, 1);
     const flatB = layerB.flat || 0;
-    const ormBf = fineOrm(ormB, layerB.ormh, uvB, flatB);
+    const ormBf = fineOrm(ormB, srcB.ormh, uvB, flatB);
     const ta = ormAf.a.add(float(1).sub(r)), tb = ormBf.a.add(r), top = max(ta, tb).sub(0.12);
     const wa = max(ta.sub(top), 0), wb = max(tb.sub(top), 0), t = wb.div(wa.add(wb).max(1e-5));
     const lip = smoothstep(0.02, 0.3, t).mul(float(1).sub(smoothstep(0.3, 0.75, t)));
-    const baseB = flatB ? mix(albB.rgb, texture(layerB.albedo, uvB).level(7).rgb, flatB) : albB.rgb;
+    const baseB = flatB ? mix(albB.rgb, sampleOf(srcB.albedo)(uvB).level(7).rgb, flatB) : albB.rgb;
     albedo = mix(albedo, baseB.mul(vec3(...(layerB.gain || [1, 1, 1]))), t).mul(float(1).sub(lip.mul(0.2)));
     nrm = mix(nrm, nrmB.rgb, t);
     orm = mix(orm, ormBf, t);
@@ -391,6 +447,8 @@ export function createLayeredSurfaceMaterial({
   material.metalnessNode = orm.b.mul(float(1).sub(upward));
   material.normalNode = normalMap(nrm, vec2(S.normalScale, S.normalScale));
   material.userData.occlusion = orm.r.mul(cavity);
+  /** The array texture each map is read from, or null where the two layers are read separately. */
+  material.userData.stacked = stacked;
   material.userData.trace = {
     map: layerA.albedo,
     normalMap: layerA.normal || null,
@@ -407,9 +465,15 @@ export function createLayeredSurfaceMaterial({
     if (lightSets.dynamic) material.lightsNode = lightSets.dynamic;
     if (env) material.envMap = env;
   }
-  if (ownsVariation) {
+  if (ownsVariation || stackedEntries.length) {
     const origDispose = material.dispose.bind(material);
-    material.dispose = () => { varTex.dispose(); origDispose(); };
+    material.dispose = () => {
+      if (ownsVariation) varTex.dispose();
+      // The path tracer stand-in and the caller still hold the original layer textures; only the
+      // stacked copies are released, and only when no other material shares them.
+      for (const { a, b, entry } of stackedEntries.splice(0)) releaseStackedPair(a, b, entry);
+      origDispose();
+    };
   }
   return material;
 }

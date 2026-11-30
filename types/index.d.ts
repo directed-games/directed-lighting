@@ -1154,8 +1154,8 @@ export function hexNormal(map: THREE.Texture, tiles: any[]): any;
 export function bumpOn(n: any, h: any): any;
 export function makeVariationTexture(size?: number): THREE.DataTexture;
 export const tangentView: any;
-export function parallaxOcclusion(heightTexture: THREE.Texture, coords: any, depthUV: number, steps: number, strength: any): any;
-export function tilingBreakRead(uvNode: any, gx: any, gy: any, variation: THREE.Texture, options?: { cellScale?: number; worldYFactor?: number }): (map: THREE.Texture) => any;
+export function parallaxOcclusion(heightTexture: THREE.Texture | ((uv: any) => any), coords: any, depthUV: number, steps: number, strength: any): any;
+export function tilingBreakRead(uvNode: any, gx: any, gy: any, variation: THREE.Texture, options?: { cellScale?: number; worldYFactor?: number }): (map: THREE.Texture | ((uv: any) => any)) => any;
 export function stackCompressedTextures(textures: THREE.CompressedTexture[], name?: string): THREE.CompressedArrayTexture | null;
 /** Packs matching uncompressed textures (same size, format, type, colour space) into one array texture read with `.depth(layer)`; null if they cannot be stacked. */
 export function stackTextures(textures: THREE.Texture[], name?: string): THREE.DataArrayTexture | null;
