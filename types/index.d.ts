@@ -606,6 +606,7 @@ export interface WorldVelocity {
   moving(step: any): any;
   sky(dir: any): any;
   zero: any;
+  select: any;
   seen: UniformNode<THREE.Matrix4>;
   seenBefore: UniformNode<THREE.Matrix4>;
   update(camera: THREE.Camera): void;

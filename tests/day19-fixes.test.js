@@ -203,7 +203,7 @@ describe('world-space TRAA velocity helper, sky/dust MRT, and TRAA-before-bloom 
     expect(v.seen.value.elements).toEqual(v.seenBefore.value.elements);
   });
 
-  it('places TRAA before bloom and wires rotational velocity onto sky.dome', () => {
+  it('places TRAA before bloom and routes sky/still/zero velocity through scenePass MRT without touching material.mrtNode', () => {
     const scene = new THREE.Scene();
     const renderer = makeStubRenderer();
     const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
@@ -217,14 +217,22 @@ describe('world-space TRAA velocity helper, sky/dust MRT, and TRAA-before-bloom 
     // TRAA feeds bloom (bloom runs AFTER TRAA, not before).
     expect(graphContains(post.bloom, post.traa)).toBe(true);
     expect(graphContains(post.traa, post.bloom)).toBe(false);
-    // Sky dome gets infinity-parallax rotational velocity MRT and clears it on dispose.
-    expect(sky.dome.material.mrtNode).toBeTruthy();
-    post.dispose();
+    // Sky dome uses userData.worldVelocity = 'sky' and keeps mrtNode === null so PMREMGenerator never sees an empty OutputType.
+    expect(sky.dome.material.userData.worldVelocity).toBe('sky');
     expect(sky.dome.material.mrtNode).toBeNull();
+
+    const selector = post.scenePass.getMRT().get('velocity');
+    expect(selector).toBe(post.worldVelocity.select);
+    expect(selector.setup({ material: { userData: { worldVelocity: 'zero' } } })).toBe(post.worldVelocity.zero);
+    expect(selector.setup({ material: { userData: { worldVelocity: 'still' } } })).toBe(post.worldVelocity.still);
+    expect(selector.setup({ material: { userData: { worldVelocity: 'sky' } } })).toBeTruthy();
+    expect(selector.setup({ material: { userData: {} } }).isNode).toBe(true);
+
+    post.dispose();
     sky.dispose();
   });
 
-  it('zeroes velocity MRT on additive dust motes and haze cards', () => {
+  it('marks additive dust motes and haze cards with zero worldVelocity and leaves mrtNode null', () => {
     const scene = new THREE.Scene();
     const renderer = makeStubRenderer();
     const ctx = createLightingContext();
@@ -233,7 +241,8 @@ describe('world-space TRAA velocity helper, sky/dust MRT, and TRAA-before-bloom 
     let checked = 0;
     dust.traverse((o) => {
       if (o.material) {
-        expect(o.material.mrtNode).toBeTruthy();
+        expect(o.material.userData.worldVelocity).toBe('zero');
+        expect(o.material.mrtNode).toBeNull();
         checked++;
       }
     });

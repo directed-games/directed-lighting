@@ -6,7 +6,7 @@ import * as THREE from 'three/webgpu';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   Fn, uniform, vec2, vec3, vec4, float, mix, smoothstep, max, dot, normalize, exp, sqrt, clamp, positionWorld, positionLocal, cameraPosition, time,
-  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If, Loop, mrt,
+  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If, Loop,
 } from 'three/tsl';
 import { WIND } from './wind.js';
 import { defaultContext } from './context.js';
@@ -369,6 +369,9 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false }),
   );
   dome.material.colorNode = vec4(skyColour(normalize(positionLocal)), 1);
+  // Infinity-parallax rotational velocity in scenePass MRT without touching material.mrtNode
+  // (keeps non-MRT passes such as PMREMGenerator.fromScene and ReflectionProbe safe).
+  dome.material.userData.worldVelocity = 'sky';
   dome.frustumCulled = false;
   dome.renderOrder = 1000;
   dome.name = 'sky';
@@ -542,9 +545,13 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     if (env && !refresh) return env.target.texture;
     if (!env) {
       const skyScene = new THREE.Scene();
-      const mesh = new THREE.Mesh(dome.geometry, dome.material);
+      // Dedicated MRT-free clone for PMREM capture so external mrtNode overrides on dome.material
+      // can never produce an empty WGSL OutputType struct inside PMREMGenerator.fromScene.
+      const envMat = dome.material.clone();
+      envMat.mrtNode = null;
+      const mesh = new THREE.Mesh(dome.geometry, envMat);
       skyScene.add(mesh);
-      env = { scene: skyScene, mesh, pmrem: new THREE.PMREMGenerator(renderer), target: null };
+      env = { scene: skyScene, mesh, material: envMat, pmrem: new THREE.PMREMGenerator(renderer), target: null };
     }
     env.mesh.scale.copy(dome.scale);
     const galaxy = u.galaxy.value;
@@ -602,6 +609,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     if (starfield) starfield.dispose();
     if (env) {
       if (env.target) env.target.dispose();
+      if (env.material) env.material.dispose();
       env.pmrem.dispose();
     }
   }
@@ -636,8 +644,8 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
     };
     for (let i = 0; i < count * 4; i++) seeds[i] = random();
     const material = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
-    // Additive drifting dust motes must not write bogus motion vectors into TRAA velocity MRT.
-    material.mrtNode = mrt({ velocity: vec2(0) });
+    // Additive drifting dust motes emit zero motion in scenePass velocity MRT (safe in non-MRT passes).
+    material.userData.worldVelocity = 'zero';
     const seed = instancedBufferAttribute(new THREE.InstancedBufferAttribute(seeds, 4));
     const drift = vec3(...D.drift).mul(time).add(vec3(
       sin(time.mul(0.31).add(seed.w.mul(40))),
@@ -666,8 +674,8 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
   if (cards > 0) {
     const geometry = new THREE.PlaneGeometry(H.size * worldScale, H.size * worldScale * 0.3);
     const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false });
-    // Transparent haze cards write zero velocity so they do not perturb TRAA history on geometry behind them.
-    material.mrtNode = mrt({ velocity: vec2(0) });
+    // Transparent haze cards emit zero motion in scenePass velocity MRT (safe in non-MRT passes).
+    material.userData.worldVelocity = 'zero';
     const c = uv().sub(0.5);
     const soft = smoothstep(0.5, 0.0, abs(c.x)).mul(smoothstep(0.5, 0.1, abs(c.y)));
     const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08 / worldScale), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);

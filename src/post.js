@@ -327,14 +327,41 @@ function buildPostNode(colorNode, quality, P, ctx, amount, lut, ownsLut) {
 }
 
 /**
+ * Per-material velocity selector used in `scenePass.setMRT({ output, velocity: worldVelocity.select })`.
+ * Reads `material.userData.worldVelocity` (`'still' | 'sky' | 'zero' | (wv, builder) => Node`) only
+ * inside the MRT scene pass, so materials never need `material.mrtNode` and stay safe in non-MRT
+ * render targets (PMREMGenerator, ReflectionProbe, CubeCamera, LightProbeGrid, prePass).
+ */
+class WorldVelocitySelectorNode extends THREE.Node {
+  static get type() { return 'WorldVelocitySelectorNode'; }
+
+  constructor(worldVelocity) {
+    super('vec2');
+    this.worldVelocity = worldVelocity;
+  }
+
+  setup(builder) {
+    const mode = builder && builder.material && builder.material.userData
+      ? builder.material.userData.worldVelocity
+      : null;
+    if (mode === 'zero') return this.worldVelocity.zero;
+    if (mode === 'still') return this.worldVelocity.still;
+    if (mode === 'sky') return this.worldVelocity.sky(normalize(positionLocal));
+    if (typeof mode === 'function') return mode(this.worldVelocity, builder);
+    return velocity;
+  }
+}
+
+/**
  * World-space motion vector helper for TRAA / TAAU / motion blur
  * (adapted from mrdoob, Codevember 2026 Day 19 `materials.js`, MIT).
  *
  * Computes NDC screen motion directly from unjittered `seen` / `seenBefore` camera view-projection
- * matrices and `positionWorld`. Use `still` on static geometry and camera-snapping clipmap rings so
- * model-matrix snaps never emit bogus velocity spikes, `sky(dir)` on infinity sky domes, `moving(step)`
- * on displaced movers, and `zero` on additive particles/fog. Call `update(camera)` each frame before
- * `pipeline.render()` while `camera.projectionMatrix` is unjittered.
+ * matrices and `positionWorld`. Set `material.userData.worldVelocity = 'still'` on static geometry
+ * and camera-snapping clipmap rings so model-matrix snaps never emit bogus velocity spikes, `'sky'`
+ * on infinity sky domes, `'zero'` on additive particles/fog/glare, or a custom `(wv, builder) => node`
+ * callback (e.g. `wv.moving(step)`). Call `update(camera)` each frame before `pipeline.render()`
+ * while `camera.projectionMatrix` is unjittered.
  */
 export function createWorldVelocity() {
   const seen = uniform(new THREE.Matrix4());
@@ -355,7 +382,7 @@ export function createWorldVelocity() {
   const sky = (dir) => projectDelta(rotSeen, rotBefore, vec4(dir, 1), vec4(dir, 1));
   const zero = vec2(0);
 
-  return {
+  const api = {
     still,
     moving,
     sky,
@@ -385,6 +412,8 @@ export function createWorldVelocity() {
     /** Resets previous matrices on the next `update()` (e.g. after a hard camera cut). */
     reset() { initialized = false; },
   };
+  api.select = new WorldVelocitySelectorNode(api);
+  return api;
 }
 
 export function createPost(renderer, scene, camera, quality = {}, {
@@ -425,16 +454,10 @@ export function createPost(renderer, scene, camera, quality = {}, {
 
   const scenePass = pass(scene, camera, useTemporal || !quality.msaa ? { samples: 0 } : undefined);
   const worldVelocity = moving ? createWorldVelocity() : null;
-  let domeVelocityWired = false;
-  if (moving && sky && sky.dome && sky.dome.material) {
-    // Infinity-parallax rotational velocity on sky dome prevents skyline TRAA ghosting/flicker.
-    sky.dome.material.mrtNode = mrt({ velocity: worldVelocity.sky(normalize(positionLocal)) });
-    domeVelocityWired = true;
-  }
   if (moving || mirror || needsNormals) {
     const targets = mrt({
       output,
-      ...(moving ? { velocity } : {}),
+      ...(moving ? { velocity: worldVelocity.select } : {}),
       ...(mirror ? { reflect: reflectOutput() } : {}),
       ...(needsNormals ? { normal: normalView } : {}),
       ...(needsDiffuse ? { diffuseColor } : {}),
@@ -932,9 +955,6 @@ export function createPost(renderer, scene, camera, quality = {}, {
       pipeline.render();
     },
     dispose() {
-      if (domeVelocityWired && sky && sky.dome && sky.dome.material) {
-        sky.dome.material.mrtNode = null;
-      }
       disposeGraph([
         pipeline.outputNode, scenePass, scenePass.contextNode, prePass, aoPass, contactPass,
         vxgiPass, ssrDenoise, ssgiDenoise, exposureMeter.node,
