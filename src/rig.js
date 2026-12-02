@@ -8,6 +8,7 @@ import { QUALITY_PRESETS, withSettings } from './quality.js';
 import { upscaleSettings } from './upscale.js';
 import { createStill } from './still.js';
 import { createSky, createDust } from './sky.js';
+import { setWind as setContextWind } from './wind.js';
 import { createDaylight } from './daylight.js';
 import { createWeather } from './weather.js';
 import { createPost, createPostNode, createPostGrade, applyTone } from './post.js';
@@ -1063,6 +1064,28 @@ export function createDirectedLighting(renderer, scene, camera, {
       return reflectionProbeMgr.selectAt(position);
     },
 
+    /** Sets unified wind direction (degrees, radians, or `[x, z]` vector), strength (`>= 0`), and/or gust multiplier (`>= 0`). */
+    setWind(opts = {}) {
+      setContextWind({ ...opts, context: ctx });
+    },
+
+    /** Current unified wind state on this rig's context. */
+    get wind() {
+      return {
+        toward: [ctx.wind.toward.value.x, ctx.wind.toward.value.y],
+        strength: ctx.wind.strength.value,
+        gust: ctx.wind.gust ? ctx.wind.gust.value : 1,
+      };
+    },
+
+    /** Drives the 0..1 sandstorm atmospheric state (fog thickening & tan shift, sky desaturation, pale dimmed sun). */
+    setSandstorm(amount, opts = {}) {
+      sky.setSandstorm(amount, opts);
+    },
+
+    /** Current 0..1 sandstorm amount. */
+    get sandstorm() { return sky.sandstorm; },
+
     /** Notifies temporal exposure metering (and world velocity / froxel fog) of a hard camera cut for instant frame-1 snap. */
     notifyCameraCut() {
       const ae = getActiveAutoExposure();
@@ -1148,6 +1171,7 @@ export function createDirectedLighting(renderer, scene, camera, {
       if (!pathtraced) {
         daylight.update(stepDt);
         weather.update(daylight.hour);
+        if (dust && typeof dust.update === 'function') dust.update(stepDt);
         autoScaler.sample(frameMs, now, { gpuMs: budget && budget.profiler && budget.profiler.supported && budget.profiler.samples > 0 ? budget.profiler.lastGpuMs : null });
         if (budget) budget.sample({ cpuMs: frameMs, nowMs: now });
         if (!probeManager.done) probeManager.step(probesPerFrame);

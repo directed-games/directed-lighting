@@ -14,24 +14,50 @@ export const WIND = {
 
 export const windUniforms = defaultContext.wind;
 
-/** Updates the wind direction (normalized XZ) and/or strength on a lighting context. */
-export function setWind({ toward = null, strength = null, context: ctx = defaultContext } = {}) {
-  if (toward) {
-    const len = Math.hypot(toward[0], toward[1]) || 1;
-    ctx.wind.toward.value.set(toward[0] / len, toward[1] / len);
+/**
+ * Updates the wind direction, strength, and/or gust multiplier on a lighting context.
+ * Accepts:
+ * - `toward`: `[x, z]` array or `{ x, z }` / `{ x, y }` vector
+ * - `direction`: angle in degrees (`0` = +X, `90` = +Z) OR `[x, z]` / vector
+ * - `angle`: angle in radians
+ * - `strength`: wind strength (`>= 0`, typically `0..1`, storm up to `1.5+`)
+ * - `gust`: live gust multiplier (`>= 0`, default `1`)
+ */
+export function setWind({ toward = null, direction = null, angle = null, strength = null, gust = null, context: ctx = defaultContext } = {}) {
+  let dx = null, dz = null;
+  const vec = toward ?? (typeof direction === 'object' && direction !== null ? direction : null);
+  if (Array.isArray(vec) && vec.length >= 2) {
+    dx = vec[0];
+    dz = vec[1];
+  } else if (vec && typeof vec === 'object') {
+    dx = vec.x;
+    dz = vec.z !== undefined ? vec.z : vec.y;
+  } else if (typeof direction === 'number' && Number.isFinite(direction)) {
+    const rad = direction * (Math.PI / 180);
+    dx = Math.cos(rad);
+    dz = Math.sin(rad);
+  } else if (typeof angle === 'number' && Number.isFinite(angle)) {
+    dx = Math.cos(angle);
+    dz = Math.sin(angle);
   }
-  if (strength !== null) ctx.wind.strength.value = strength;
+  if (dx !== null && dz !== null && Number.isFinite(dx) && Number.isFinite(dz)) {
+    const len = Math.hypot(dx, dz) || 1;
+    ctx.wind.toward.value.set(dx / len, dz / len);
+  }
+  if (strength !== null && Number.isFinite(strength)) ctx.wind.strength.value = Math.max(0, strength);
+  if (gust !== null && Number.isFinite(gust) && ctx.wind.gust) ctx.wind.gust.value = Math.max(0, gust);
 }
 
 /** World-space horizontal wind direction node (x, 0, z). */
 export const windDirection = (ctx = defaultContext) => vec3(ctx.wind.toward.x, 0, ctx.wind.toward.y);
 
-/** Travelling gust intensity at world XZ position (`calm`..1, scaled by `wind.strength`). */
+/** Travelling gust intensity at world XZ position (`calm`..1, scaled by `wind.strength` and `wind.gust`). */
 export function gustAt(xz, config = WIND, ctx = defaultContext) {
   const along = dot(xz, ctx.wind.toward);
   const a = along.div(config.gustEvery).sub(time.mul(config.gustSpeed / config.gustEvery)).mul(6.2832);
   const wave = sin(a).mul(0.5).add(0.5).mul(sin(a.mul(config.ripple).add(1.7)).mul(0.25).add(0.75));
-  return float(config.calm).add(wave.mul(1 - config.calm)).mul(ctx.wind.strength);
+  const base = float(config.calm).add(wave.mul(1 - config.calm)).mul(ctx.wind.strength);
+  return ctx.wind.gust ? base.mul(ctx.wind.gust) : base;
 }
 
 /** World-space downwind displacement vector node (`amount` metres at peak gust). */

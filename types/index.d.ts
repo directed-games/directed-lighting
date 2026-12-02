@@ -32,7 +32,7 @@ export interface LightingContext {
   };
   hourly: { grades: UniformNode<THREE.Vector3>; bloom: UniformNode<number>; bloomGain: UniformNode<number> };
   mip: { scale: UniformNode<number>; bias: UniformNode<number> };
-  wind: { toward: UniformNode<THREE.Vector2>; strength: UniformNode<number> };
+  wind: { toward: UniformNode<THREE.Vector2>; strength: UniformNode<number>; gust: UniformNode<number> };
   sun: { dir: UniformNode<THREE.Vector3>; strength: UniformNode<number>; colour: UniformNode<THREE.Color>; set: boolean };
   fade: { eye: UniformNode<THREE.Vector3>; frame: UniformNode<number> };
   probeTint: UniformNode<THREE.Color>;
@@ -126,7 +126,14 @@ export function applyMipBias(renderer: THREE.WebGPURenderer, scale: number, opti
 
 export const WIND: { toward: [number, number]; gustEvery: number; gustSpeed: number; calm: number; ripple: number };
 export const windUniforms: LightingContext['wind'];
-export function setWind(options?: { toward?: [number, number] | null; strength?: number | null; context?: LightingContext }): void;
+export function setWind(options?: {
+  toward?: [number, number] | { x: number; y?: number; z?: number } | null;
+  direction?: number | [number, number] | { x: number; y?: number; z?: number } | null;
+  angle?: number | null;
+  strength?: number | null;
+  gust?: number | null;
+  context?: LightingContext;
+}): void;
 export function windDirection(context?: LightingContext): any;
 export function gustAt(xz: any, config?: typeof WIND, context?: LightingContext): any;
 export function windPush(xz: any, amount: number, config?: typeof WIND, context?: LightingContext): any;
@@ -413,6 +420,15 @@ export const PHYSICAL_SUN_DEFAULTS: {
   ozoneAbsorption: [number, number, number];
   referenceElevation: number;
 };
+export const SANDSTORM_DEFAULTS: {
+  color: string;
+  sunPale: string;
+  sunDim: number;
+  sunPaleMix: number;
+  fogBoost: number;
+  fogMax: number;
+  mieBoost: number;
+};
 export function kelvinToLinear(kelvin: number, target?: THREE.Color): THREE.Color;
 export function clearSkyIlluminance(elevationDeg: number): number;
 export function sunlightAtElevation(elevationDeg: number, options?: Partial<typeof PHYSICAL_SUN_DEFAULTS> & { color?: THREE.Color }): {
@@ -435,11 +451,15 @@ export interface Sky {
   setExposureScale(k: number): void;
   /** The scale last passed to setExposureScale (1 by default). */
   readonly exposureScale: number;
+  /** Drives the 0..1 sandstorm atmospheric state (fog thickening & tan shift, sky desaturation, pale dimmed sun). */
+  setSandstorm(amount: number, options?: { color?: THREE.ColorRepresentation | null; refreshEnv?: boolean }): void;
+  /** Current 0..1 sandstorm amount. */
+  readonly sandstorm: number;
   /** Centres the sun's shadow on `target` and the dome and starfield on `eye` (default `target`; pass the camera's world position so the dome fits inside camera.far). */
   follow(target: THREE.Vector3, eye?: THREE.Vector3): void;
   [key: string]: any;
 }
-export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { dispose(): void };
+export function createDust(scene: THREE.Scene, quality: Partial<QualityPreset>, sky: any, options?: { atmosphere?: any; context?: LightingContext; worldScale?: number }): THREE.Group & { drift: UniformNode<THREE.Vector3>; update(dt?: number): void; dispose(): void };
 
 export const STARFIELD_DEFAULTS: {
   count: number;
@@ -989,6 +1009,20 @@ export interface Ledger {
 }
 export function createLedger(): Ledger;
 export interface DirectedLightingRig {
+  /** Sets unified wind direction (degrees, radians, or `[x, z]` vector), strength (`>= 0`), and/or gust multiplier (`>= 0`). */
+  setWind(options?: {
+    toward?: [number, number] | { x: number; y?: number; z?: number } | null;
+    direction?: number | [number, number] | { x: number; y?: number; z?: number } | null;
+    angle?: number | null;
+    strength?: number | null;
+    gust?: number | null;
+  }): void;
+  /** Current unified wind state on this rig's context. */
+  readonly wind: { toward: [number, number]; strength: number; gust: number };
+  /** Drives the 0..1 sandstorm atmospheric state (fog thickening & tan shift, sky desaturation, pale dimmed sun). */
+  setSandstorm(amount: number, options?: { color?: THREE.ColorRepresentation | null; refreshEnv?: boolean }): void;
+  /** Current 0..1 sandstorm amount. */
+  readonly sandstorm: number;
   /** Records every write to a game-owned object or setting, so it can be reverted and reapplied. */
   ledger: Ledger;
   /** Every object the rig added to the scene; coexist passes such as autoShadows skip these. */

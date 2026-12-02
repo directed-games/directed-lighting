@@ -37,10 +37,11 @@ export function createLightingContext({ bloomStrength = 0.32, windToward = DEFAU
       scale: uniform(1),
       bias: uniform(0),
     },
-    /** Unified spatial wind uniforms. */
+    /** Unified spatial wind uniforms (`toward` unit XZ, `strength` 0..1+, `gust` multiplier default 1). */
     wind: {
       toward: uniform(new THREE.Vector2(windToward[0], windToward[1])),
       strength: uniform(1),
+      gust: uniform(1),
     },
     /** Live directional light state for foliage translucency and night-only emissive shaders. */
     sun: {

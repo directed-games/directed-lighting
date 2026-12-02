@@ -93,6 +93,7 @@ export {
   SUN_SHADOW,
   PHYSICAL_SKY_DEFAULTS,
   PHYSICAL_SUN_DEFAULTS,
+  SANDSTORM_DEFAULTS,
   kelvinToLinear,
   clearSkyIlluminance,
   sunlightAtElevation,

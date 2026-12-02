@@ -71,6 +71,17 @@ export const PHYSICAL_SKY_DEFAULTS = {
   steps: 10,
 };
 
+/** Default atmospheric tuning for the 0..1 sandstorm control (`sky.setSandstorm` / `rig.setSandstorm`). */
+export const SANDSTORM_DEFAULTS = {
+  color: '#d8a876',
+  sunPale: '#f0dfc8',
+  sunDim: 0.68,
+  sunPaleMix: 0.55,
+  fogBoost: 6.5,
+  fogMax: 0.97,
+  mieBoost: 0.022,
+};
+
 /**
  * Physical daylight air-mass parameters (adapted from mrdoob, Codevember 2026 Day 19, MIT).
  * Models a 5,778 K solar photosphere at 128,000 lux TOA dimmed per channel along Kasten-Young air mass.
@@ -225,6 +236,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     ozone: uniform(new THREE.Vector3(...PS.ozone)),
     multiScatter: uniform(PS.multiScatter),
     physicalSunIntensity: uniform(PS.sunIntensity),
+    sandstorm: uniform(0),
+    sandstormColor: colourOf(SANDSTORM_DEFAULTS.color),
   };
   const sunColour = u.sunColour;
 
@@ -276,7 +289,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const steps = Math.max(4, Math.min(16, Math.round(PS.steps)));
     const dt = tMax.div(float(steps));
 
-    const mieExt = u.mie.add(PS.mieAbsorption);
+    const activeMie = u.mie.add(u.sandstorm.mul(SANDSTORM_DEFAULTS.mieBoost));
+    const mieExt = activeMie.add(PS.mieAbsorption);
     const accum = vec3(0).toVar();
     const trans = vec3(1).toVar();
 
@@ -289,7 +303,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       // Tent ozone layer centered at 25 km (width 15 km), giving physically authentic twilight blue hour
       const dO = clamp(float(1).sub(abs(h.sub(25)).div(15)), 0, 1);
 
-      const sigmaS = u.rayleigh.mul(dR).add(vec3(u.mie.mul(dM)));
+      const sigmaS = u.rayleigh.mul(dR).add(vec3(activeMie.mul(dM)));
       const sigmaT = u.rayleigh.mul(dR).add(vec3(mieExt.mul(dM))).add(u.ozone.mul(dO)).max(1e-6);
 
       // Analytic Chapman-style optical depth along sun ray from sample altitude `h`
@@ -301,7 +315,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       const sunTrans = exp(u.rayleigh.mul(odR).add(vec3(mieExt.mul(odM))).add(u.ozone.mul(odO)).negate());
       const horizonMask = smoothstep(-0.08, 0.04, uSun.y);
 
-      const single = u.rayleigh.mul(dR).mul(phaseR).add(vec3(u.mie.mul(dM).mul(phaseM))).mul(sunTrans).mul(horizonMask);
+      const single = u.rayleigh.mul(dR).mul(phaseR).add(vec3(activeMie.mul(dM).mul(phaseM))).mul(sunTrans).mul(horizonMask);
       // Isotropic multi-scattering approximation (Hillaire 2020 closed-form energy recovery)
       const ms = sigmaS.mul(float(1 / (4 * Math.PI))).mul(u.multiScatter).mul(horizonMask.mul(0.85).add(0.15));
       const stepTrans = exp(sigmaT.mul(dt).negate());
@@ -339,12 +353,14 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       colourVar.assign(mix(colourVar, cloud, cv.mul(0.8)));
     });
 
-    // Crisp sun disc
-    colourVar.addAssign(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, uSun)).mul(22)).mul(u.sunShown).mul(smoothstep(-0.02, 0.02, up)));
+    // Crisp sun disc (veiled into a pale dusty orb during sandstorm)
+    const storm = u.sandstorm;
+    const discFade = float(1).sub(storm.mul(0.82));
+    colourVar.addAssign(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, uSun)).mul(22)).mul(discFade).mul(u.sunShown).mul(smoothstep(-0.02, 0.02, up)));
 
     // Subtle deep-space nebula band at night (behind our 3D procedural starfield)
     if (nebulaBand) {
-      const night = u.stars.mul(smoothstep(0.02, 0.18, up)).mul(float(1).sub(cover)).mul(u.galaxy);
+      const night = u.stars.mul(smoothstep(0.02, 0.18, up)).mul(float(1).sub(cover)).mul(float(1).sub(storm)).mul(u.galaxy);
       If(night.greaterThan(0.001), () => { colourVar.addAssign(nebulaBand(celestial(dir)).mul(night)); });
     }
 
@@ -358,10 +374,15 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       If(disc.greaterThan(0.001), () => {
         const side = dot(normalize(dir.sub(md)), normalize(uSun.sub(md))).mul(0.5).add(0.5);
         const mottled = mx_fractal_noise_float(dir.mul(240 / m.size), 3, 2.0, 0.5).mul(0.14).add(0.88);
-        colourVar.assign(mix(colourVar, lin(m.colour).mul(mottled).mul(0.9), disc.mul(smoothstep(0.18, 0.78, side)).mul(0.92).mul(float(1).sub(cover))));
+        colourVar.assign(mix(colourVar, lin(m.colour).mul(mottled).mul(0.9), disc.mul(smoothstep(0.18, 0.78, side)).mul(0.92).mul(float(1).sub(cover)).mul(discFade)));
       });
     }
-    return colourVar.mul(mix(vec3(...A.skyTint), vec3(1, 1, 1), blueing.mul(B.tint))).mul(u.gain);
+    const tinted = colourVar.mul(mix(vec3(...A.skyTint), vec3(1, 1, 1), blueing.mul(B.tint)));
+    // Sandstorm sky wash: desaturates zenith blue into warm dust and widens pale solar glare (zero cost at storm=0).
+    const stormLit = u.sandstormColor.mul(u.air.mul(0.85).add(0.15));
+    const stormWash = storm.mul(mix(float(0.88), float(0.58), smoothstep(0.0, 0.7, up)));
+    const stormAureole = stormLit.mul(1.35).mul(toward.pow(4).mul(0.65)).mul(storm).mul(u.sunShown);
+    return mix(tinted, stormLit, stormWash).add(stormAureole).mul(u.gain);
   });
 
   const dome = new THREE.Mesh(
@@ -393,7 +414,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const taylor = float(1).sub(x.mul(0.5)).add(x.mul(x).div(6)).sub(x.mul(x).mul(x).div(24));
     const safeX = select(abs(x).lessThan(1e-4), float(1), x);
     const ratio = select(abs(x).lessThan(1e-4), taylor, float(1).sub(exp(x.negate().clamp(-40, 40))).div(safeX));
-    const amount = u.density.mul(u.murk).mul(u.fogScale).mul(exp(eye.y.mul(b).negate().clamp(-40, 40))).mul(dist).mul(ratio);
+    const stormDensity = float(1).add(u.sandstorm.mul(u.sandstorm).mul(SANDSTORM_DEFAULTS.fogBoost));
+    const amount = u.density.mul(u.murk).mul(u.fogScale).mul(stormDensity).mul(exp(eye.y.mul(b).negate().clamp(-40, 40))).mul(dist).mul(ratio);
     const modulated = amount.toVar();
     // Skip 3-octave 3D MaterialX FBM on every scene fragment when fog noise is zero or above the ground band.
     If(u.fogNoise.greaterThan(0.001), () => {
@@ -406,12 +428,15 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
         modulated.assign(amount.mul(mix(float(1), bank.mul(1.35).add(0.35), u.fogNoise.mul(lowBand))));
       });
     });
-    return float(1).sub(exp(modulated.negate())).clamp(0, A.max);
+    const maxFog = mix(float(A.max), float(SANDSTORM_DEFAULTS.fogMax), u.sandstorm);
+    return float(1).sub(exp(modulated.negate())).clamp(0, maxFog);
   });
   const fogColour = Fn(([at, eye]) => {
     const dir = normalize(at.sub(eye));
-    const toward = max(dot(dir, uSun), 0).pow(5).mul(A.sunScatter);
-    return mix(toHue(u.haze, B.haze), sunColour.mul(1.15).mul(u.sunShown), toward).mul(u.gain);
+    const scatterPow = mix(float(5), float(2.5), u.sandstorm);
+    const toward = max(dot(dir, uSun), 0).pow(scatterPow).mul(A.sunScatter);
+    const baseHaze = mix(toHue(u.haze, B.haze), u.sandstormColor.mul(u.air.mul(0.85).add(0.15)), u.sandstorm.mul(0.9));
+    return mix(baseHaze, sunColour.mul(1.15).mul(u.sunShown), toward).mul(u.gain);
   });
   scene.fogNode = quality.fog !== false ? fog(fogColour(positionWorld, cameraPosition), fogFactor(positionWorld, cameraPosition)) : null;
 
@@ -561,23 +586,51 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     return env.target.texture;
   }
 
-  // Multiplies the sun intensity and sky gain (post: 'none' matches them to the game's exposure).
+  // Multiplies the sun intensity and sky gain (post: 'none' matches them to the game's exposure),
+  // and applies non-compounding sandstorm sun dimming + pale dust shift.
   const baseGain = u.gain.value;
   let exposureScale = 1;
   let lightIntensity = sun.intensity;
+  const rawSunColor = sun.color.clone();
+  const paleSunColor = new THREE.Color(SANDSTORM_DEFAULTS.sunPale);
+  let sandstormAmount = 0;
+
+  function applySunState() {
+    const dim = 1 - SANDSTORM_DEFAULTS.sunDim * sandstormAmount * sandstormAmount;
+    sun.intensity = lightIntensity * exposureScale * dim;
+    sun.color.copy(rawSunColor);
+    if (sandstormAmount > 0) {
+      sun.color.lerp(paleSunColor, sandstormAmount * SANDSTORM_DEFAULTS.sunPaleMix);
+      u.sunColour.value.copy(sun.color);
+    }
+  }
+
   function setLight(toward, colour, intensity) {
     sunDir.copy(toward).normalize();
     uSun.value.copy(sunDir);
-    sun.color.copy(colour);
+    rawSunColor.copy(colour);
     lightIntensity = intensity;
-    sun.intensity = intensity * exposureScale;
+    applySunState();
   }
 
   /** Scales the sun intensity (now and in every `setLight`) and `uniforms.gain` by `k`; never compounds. */
   function setExposureScale(k) {
     exposureScale = k;
     u.gain.value = baseGain * k;
-    sun.intensity = lightIntensity * k;
+    applySunState();
+  }
+
+  /**
+   * Drives the 0..1 sandstorm atmospheric state (fog thickening & turning tan, sky losing blue,
+   * sun dimmed and paled). Non-compounding across `daylight.apply()` / `setLight()` calls.
+   */
+  function setSandstorm(amount, { color = null, refreshEnv = false } = {}) {
+    sandstormAmount = THREE.MathUtils.clamp(Number(amount) || 0, 0, 1);
+    u.sandstorm.value = sandstormAmount;
+    if (color != null) u.sandstormColor.value.set(color);
+    applySunState();
+    if (sandstormAmount === 0) u.sunColour.value.copy(rawSunColor);
+    if (refreshEnv) environment(true);
   }
 
   /**
@@ -617,6 +670,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   return {
     dome, starfield, get sun() { return sun; }, sunDir, sunUniform: uSun, follow, environment, setLight, setSun, dispose,
     setExposureScale, get exposureScale() { return exposureScale; },
+    setSandstorm, get sandstorm() { return sandstormAmount; },
     setRadius, get radius() { return radius; },
     setModel(nextModel) { u.physicalMix.value = nextModel === 'physical' ? 1 : 0; },
     get model() { return u.physicalMix.value >= 0.5 ? 'physical' : 'stylized'; },
@@ -624,14 +678,26 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   };
 }
 
-/** GPU-instanced airborne dust motes + low atmospheric haze cards driven by the sky's live uniforms. */
-export function createDust(scene, quality = {}, sky, { atmosphere = null, context: _ctx = defaultContext, worldScale = 1 } = {}) {
+/** GPU-instanced airborne dust motes + low atmospheric haze cards driven by the sky's and context's live wind uniforms. */
+export function createDust(scene, quality = {}, sky, { atmosphere = null, context: ctx = defaultContext, worldScale = 1 } = {}) {
   const A = atmosphere || (sky && sky.atmosphere) || ATMOSPHERE;
   const u = sky.uniforms;
   const dustScale = quality.dust ?? 1;
   const D = { ...A.dust, box: A.dust.box * worldScale, height: A.dust.height * worldScale, size: A.dust.size * worldScale }, count = Math.round(D.count * dustScale);
   const group = new THREE.Group();
   group.name = 'dust';
+
+  // CPU-integrated wind drift (updated by `group.update(dt)` from `rig.update`) so live wind speed or
+  // direction changes never jump particle positions; falls back to `D.drift * time` if `update` is never called.
+  const baseSpeed = Math.hypot(D.drift[0], D.drift[2]) || 0.55;
+  const liftSpeed = D.drift[1] ?? 0.05;
+  const integratedDrift = uniform(new THREE.Vector3(0, 0, 0));
+  const useIntegrated = uniform(0);
+  const stormU = u.sandstorm || float(0);
+  const stormColU = u.sandstormColor || u.haze;
+  const windStrengthU = ctx && ctx.wind && ctx.wind.strength ? ctx.wind.strength : float(1);
+  const windGustU = ctx && ctx.wind && ctx.wind.gust ? ctx.wind.gust : float(1);
+  const activeWind = windStrengthU.mul(windGustU);
 
   if (count > 0) {
     const seeds = new Float32Array(count * 4);
@@ -647,7 +713,8 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
     // Additive drifting dust motes emit zero motion in scenePass velocity MRT (safe in non-MRT passes).
     material.userData.worldVelocity = 'zero';
     const seed = instancedBufferAttribute(new THREE.InstancedBufferAttribute(seeds, 4));
-    const drift = vec3(...D.drift).mul(time).add(vec3(
+    const flow = mix(vec3(...D.drift).mul(time), integratedDrift, useIntegrated);
+    const drift = flow.add(vec3(
       sin(time.mul(0.31).add(seed.w.mul(40))),
       sin(time.mul(0.23).add(seed.x.mul(40))),
       sin(time.mul(0.27).add(seed.y.mul(40))),
@@ -656,13 +723,14 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
     const local = fract(seed.xyz.add(drift.div(cell)).sub(cameraPosition.div(cell))).sub(0.5).mul(cell);
     const at = vec3(cameraPosition.x.add(local.x), local.y.add(D.height * 0.5).add(0.2), cameraPosition.z.add(local.z));
     material.positionNode = at;
-    material.scaleNode = float(D.size).mul(seed.w.mul(1.6).add(0.5));
-    const sunColour = u.sunColour.mul(u.sunShown).mul(u.air);
+    material.scaleNode = float(D.size).mul(seed.w.mul(1.6).add(0.5)).mul(float(1).add(stormU.mul(0.6)));
+    const sunColour = mix(u.sunColour.mul(u.sunShown), stormColU, stormU.mul(0.65)).mul(u.air);
     const d = uv().sub(0.5).length();
     const near = smoothstep(0.6, 3.5, at.sub(cameraPosition).length());
     const edge = float(1).sub(smoothstep(D.box * 0.36, D.box * 0.5, local.xz.length()));
     const toward = max(dot(normalize(at.sub(cameraPosition)), sky.sunUniform), 0).pow(2).mul(0.85).add(0.15);
-    material.colorNode = vec4(sunColour.mul(D.brightness), smoothstep(0.5, 0.05, d).mul(near).mul(edge).mul(toward).mul(seed.w.mul(0.5).add(0.15)));
+    const dustGain = activeWind.mul(0.45).add(0.55).min(2.2).mul(float(1).add(stormU.mul(1.4)));
+    material.colorNode = vec4(sunColour.mul(D.brightness), smoothstep(0.5, 0.05, d).mul(near).mul(edge).mul(toward).mul(seed.w.mul(0.5).add(0.15)).mul(dustGain).clamp(0, 1));
     const motes = new THREE.Sprite(material);
     motes.count = count;
     motes.frustumCulled = false;
@@ -678,9 +746,12 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
     material.userData.worldVelocity = 'zero';
     const c = uv().sub(0.5);
     const soft = smoothstep(0.5, 0.0, abs(c.x)).mul(smoothstep(0.5, 0.1, abs(c.y)));
-    const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08 / worldScale), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const hazeScroll = integratedDrift.xz.mul(useIntegrated).mul(0.08 / worldScale);
+    const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08 / worldScale).sub(hazeScroll), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);
     const near = smoothstep(4 * worldScale, 16 * worldScale, positionWorld.sub(cameraPosition).length());
-    material.colorNode = vec4(u.haze.mul(1.25).mul(u.air), soft.mul(n).mul(near).mul(H.opacity).mul(u.murk));
+    const hazeCol = mix(u.haze.mul(1.25), stormColU.mul(1.1), stormU.mul(0.85)).mul(u.air);
+    const hazeOpacity = soft.mul(n).mul(near).mul(H.opacity).mul(u.murk.add(stormU.mul(2.4))).clamp(0, 0.85);
+    material.colorNode = vec4(hazeCol, hazeOpacity);
     const mesh = new THREE.InstancedMesh(geometry, material, cards);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1);
     let seed = 7;
@@ -698,6 +769,21 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
   }
 
   scene.add(group);
+  group.drift = integratedDrift;
+  group.update = (dt = 1 / 60) => {
+    const safeDt = Math.max(0, Math.min(dt, 0.1));
+    useIntegrated.value = 1;
+    const toward = ctx && ctx.wind ? ctx.wind.toward.value : null;
+    const wx = toward ? toward.x : WIND.toward[0];
+    const wz = toward ? toward.y : WIND.toward[1];
+    const str = ctx && ctx.wind ? ctx.wind.strength.value : 1;
+    const gst = ctx && ctx.wind && ctx.wind.gust ? ctx.wind.gust.value : 1;
+    const storm = u.sandstorm ? u.sandstorm.value : 0;
+    const speed = baseSpeed * Math.max(0.05, str * gst) * (1 + storm * 2.5);
+    integratedDrift.value.x += wx * speed * safeDt;
+    integratedDrift.value.y += liftSpeed * (1 + storm * 0.8) * safeDt;
+    integratedDrift.value.z += wz * speed * safeDt;
+  };
   group.dispose = () => {
     group.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
