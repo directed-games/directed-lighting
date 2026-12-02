@@ -242,40 +242,42 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     If(u.physicalMix.greaterThan(0.001), () => {
       colourVar.assign(mix(stylized, physicalAtmos(dir), u.physicalMix));
     });
-    let colour = colourVar;
-
-    // Wind-steered multi-octave FBM clouds
-    const C = A.clouds;
-    const cloudWind = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
-    const plane = dir.xz.div(up.max(0.03)).mul(C.scale).sub(cloudWind.mul(time.mul(C.speed)));
-    const n = mx_fractal_noise_float(vec3(plane, time.mul(C.change)), 4, 2.0, 0.55).mul(0.5).add(0.5);
-    const cover = smoothstep(float(1).sub(u.cover), float(1.28).sub(u.cover), n).mul(smoothstep(0.02, 0.22, up)).mul(u.clouds).mul(u.cloudy);
-    const cloud = mix(lin(C.shade), lin(C.lit).mul(1.25), smoothstep(-0.1, 0.9, toward).mul(0.75).add(n.mul(0.25))).mul(u.cloudLight);
-    colour = mix(colour, cloud, cover.mul(0.8));
+    // Wind-steered multi-octave FBM clouds (skipped when clouds are off or below the horizon)
+    const cover = float(0).toVar();
+    If(u.clouds.mul(u.cloudy).greaterThan(0.001).and(up.greaterThan(0.02)), () => {
+      const C = A.clouds;
+      const cloudWind = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
+      const plane = dir.xz.div(up.max(0.03)).mul(C.scale).sub(cloudWind.mul(time.mul(C.speed)));
+      const n = mx_fractal_noise_float(vec3(plane, time.mul(C.change)), 4, 2.0, 0.55).mul(0.5).add(0.5);
+      const cv = smoothstep(float(1).sub(u.cover), float(1.28).sub(u.cover), n).mul(smoothstep(0.02, 0.22, up)).mul(u.clouds).mul(u.cloudy);
+      cover.assign(cv);
+      const cloud = mix(lin(C.shade), lin(C.lit).mul(1.25), smoothstep(-0.1, 0.9, toward).mul(0.75).add(n.mul(0.25))).mul(u.cloudLight);
+      colourVar.assign(mix(colourVar, cloud, cv.mul(0.8)));
+    });
 
     // Crisp sun disc
-    colour = colour.add(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, uSun)).mul(22)).mul(u.sunShown).mul(smoothstep(-0.02, 0.02, up)));
+    colourVar.addAssign(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, uSun)).mul(22)).mul(u.sunShown).mul(smoothstep(-0.02, 0.02, up)));
 
     // Subtle deep-space nebula band at night (behind our 3D procedural starfield)
     if (nebulaBand) {
       const night = u.stars.mul(smoothstep(0.02, 0.18, up)).mul(float(1).sub(cover)).mul(u.galaxy);
-      const neb = vec3(0).toVar();
-      If(night.greaterThan(0.001), () => { neb.assign(nebulaBand(celestial(dir)).mul(night)); });
-      colour = colour.add(neb);
+      If(night.greaterThan(0.001), () => { colourVar.addAssign(nebulaBand(celestial(dir)).mul(night)); });
     }
 
-    // Phased moon disc with subtle surface maria
+    // Phased moon disc with subtle surface maria (skip 3D FBM outside the disc)
     for (const m of A.moons || []) {
       const a = THREE.MathUtils.degToRad(m.azimuth), e = THREE.MathUtils.degToRad(m.elevation);
       const md = vec3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e));
       const cosR = Math.cos(THREE.MathUtils.degToRad(m.size / 2));
       const d = dot(dir, md);
       const disc = smoothstep(cosR, cosR + (1 - cosR) * 0.14, d);
-      const side = dot(normalize(dir.sub(md)), normalize(uSun.sub(md))).mul(0.5).add(0.5);
-      const mottled = mx_fractal_noise_float(dir.mul(240 / m.size), 3, 2.0, 0.5).mul(0.14).add(0.88);
-      colour = mix(colour, lin(m.colour).mul(mottled).mul(0.9), disc.mul(smoothstep(0.18, 0.78, side)).mul(0.92).mul(float(1).sub(cover)));
+      If(disc.greaterThan(0.001), () => {
+        const side = dot(normalize(dir.sub(md)), normalize(uSun.sub(md))).mul(0.5).add(0.5);
+        const mottled = mx_fractal_noise_float(dir.mul(240 / m.size), 3, 2.0, 0.5).mul(0.14).add(0.88);
+        colourVar.assign(mix(colourVar, lin(m.colour).mul(mottled).mul(0.9), disc.mul(smoothstep(0.18, 0.78, side)).mul(0.92).mul(float(1).sub(cover))));
+      });
     }
-    return colour.mul(mix(vec3(...A.skyTint), vec3(1, 1, 1), blueing.mul(B.tint))).mul(u.gain);
+    return colourVar.mul(mix(vec3(...A.skyTint), vec3(1, 1, 1), blueing.mul(B.tint))).mul(u.gain);
   });
 
   const dome = new THREE.Mesh(
@@ -305,12 +307,18 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const safeX = select(abs(x).lessThan(1e-4), float(1), x);
     const ratio = select(abs(x).lessThan(1e-4), taylor, float(1).sub(exp(x.negate().clamp(-40, 40))).div(safeX));
     const amount = u.density.mul(u.murk).mul(u.fogScale).mul(exp(eye.y.mul(b).negate().clamp(-40, 40))).mul(dist).mul(ratio);
-    const midPt = eye.add(ray.mul(0.45));
-    const wDir = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
-    const windDrift = vec3(wDir.x.mul(0.45), 0.02, wDir.y.mul(0.45)).mul(time);
-    const bank = mx_fractal_noise_float(midPt.mul(0.045 / WS).sub(windDrift), 3, 2.0, 0.5).mul(0.5).add(0.5);
-    const lowBand = float(1).sub(smoothstep(1.0 * WS, 14.0 * WS, midPt.y));
-    const modulated = amount.mul(mix(float(1), bank.mul(1.35).add(0.35), u.fogNoise.mul(lowBand)));
+    const modulated = amount.toVar();
+    // Skip 3-octave 3D MaterialX FBM on every scene fragment when fog noise is zero or above the ground band.
+    If(u.fogNoise.greaterThan(0.001), () => {
+      const midPt = eye.add(ray.mul(0.45));
+      const lowBand = float(1).sub(smoothstep(1.0 * WS, 14.0 * WS, midPt.y));
+      If(lowBand.greaterThan(0.001), () => {
+        const wDir = ctx && ctx.wind ? ctx.wind.toward : vec2(wind.toward[0], wind.toward[1]);
+        const windDrift = vec3(wDir.x.mul(0.45), 0.02, wDir.y.mul(0.45)).mul(time);
+        const bank = mx_fractal_noise_float(midPt.mul(0.045 / WS).sub(windDrift), 3, 2.0, 0.5).mul(0.5).add(0.5);
+        modulated.assign(amount.mul(mix(float(1), bank.mul(1.35).add(0.35), u.fogNoise.mul(lowBand))));
+      });
+    });
     return float(1).sub(exp(modulated.negate())).clamp(0, A.max);
   });
   const fogColour = Fn(([at, eye]) => {

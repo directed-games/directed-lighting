@@ -140,6 +140,10 @@ export function createSpotLightPool(scene, {
       spot.shadow.normalBias = shadowNormalBias;
       spot.shadow.camera.near = 0.5;
       spot.shadow.camera.far = 35;
+      // Pause per-frame shadow-map rendering while the pool slot is idle (intensity 0); one initial
+      // update allocates the depth attachment without triggering shader recompiles when activated later.
+      spot.shadow.autoUpdate = false;
+      spot.shadow.needsUpdate = true;
       enableShadowLayer(spot);
     }
     scene.add(spot, spot.target);
@@ -208,7 +212,11 @@ export function createSpotLightController({
       }
       pool.forEach((spot, i) => {
         const { source: s, w } = slots[i];
-        if (!s) { spot.intensity = 0; return; }
+        if (!s) {
+          spot.intensity = 0;
+          if (spot.castShadow && spot.shadow) spot.shadow.autoUpdate = false;
+          return;
+        }
         spot.position.copy(s.at);
         spot.target.position.copy(s.target);
         spot.target.updateMatrixWorld();
@@ -225,7 +233,9 @@ export function createSpotLightController({
           }
         }
         if (s.map !== undefined && spot.map !== s.map) spot.map = s.map;
-        spot.intensity = s.strength * gainOf(s) * share * w * w * (3 - 2 * w);
+        const nextIntensity = s.strength * gainOf(s) * share * w * w * (3 - 2 * w);
+        spot.intensity = nextIntensity;
+        if (spot.castShadow && spot.shadow) spot.shadow.autoUpdate = nextIntensity > 0.001;
       });
     },
   };

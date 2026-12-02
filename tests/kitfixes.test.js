@@ -15,6 +15,8 @@ import {
   createLightingContext,
   inspectMaterials,
   createRayTracedLighting,
+  createSpotLightPool,
+  createSpotLightController,
 } from '../src/index.js';
 
 function makeStubRenderer({ webgpu = true } = {}) {
@@ -325,5 +327,32 @@ describe('layered surface stacking guards', () => {
     m2.dispose();
     expect(gone).toHaveBeenCalledTimes(1);
     expect(build().userData.stacked.albedo).not.toBe(array);
+  });
+});
+
+describe('idle spotlight pool shadow pause', () => {
+  it('pauses shadow.autoUpdate while a pooled shadowed spot is inactive and resumes when lit', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+    const pool = createSpotLightPool(scene, { count: 2, shadowCount: 1 });
+    expect(pool[0].castShadow).toBe(true);
+    expect(pool[0].shadow.autoUpdate).toBe(false);
+    expect(pool[0].shadow.needsUpdate).toBe(true);
+
+    const sources = [];
+    const ctrl = createSpotLightController({ pool, sources, fade: 0, context: createLightingContext() });
+    ctrl.update(camera, 0.016, 1);
+    expect(pool[0].intensity).toBe(0);
+    expect(pool[0].shadow.autoUpdate).toBe(false);
+
+    sources.push({ at: new THREE.Vector3(0, 4, 0), target: new THREE.Vector3(0, 0, 0), colour: new THREE.Color('#fff'), strength: 5, reach: 20, shadow: true });
+    ctrl.update(camera, 0.016, 1);
+    expect(pool[0].intensity).toBeGreaterThan(0);
+    expect(pool[0].shadow.autoUpdate).toBe(true);
+
+    sources.length = 0;
+    ctrl.update(camera, 0.016, 1);
+    expect(pool[0].intensity).toBe(0);
+    expect(pool[0].shadow.autoUpdate).toBe(false);
   });
 });

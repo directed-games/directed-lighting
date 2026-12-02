@@ -11,7 +11,7 @@ import {
   int, min, renderOutput, vec3, vec4, float, uniform, screenUV, screenCoordinate, time,
   fract, dot, vec2, luminance, mix, select, texture3D, context,
   convertToTexture, perspectiveDepthToViewZ, positionView, smoothstep, abs, rtt,
-  interleavedGradientNoise,
+  interleavedGradientNoise, Fn, If,
 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { sss } from 'three/addons/tsl/display/SSSNode.js';
@@ -138,22 +138,34 @@ export function displayOf(colour, gradeAmount = uniform(POST.grade.intensity), {
   context: ctx = defaultContext,
   ownedTextures = null,
 } = {}) {
-  let display = renderOutput(colour);
+  const display = renderOutput(colour);
   const names = Object.keys(config.grades);
-  const graded = names.map((name) => {
+  const lutTexNodes = names.map((name) => {
     const lutTex = makeGradeLUT(config.grades[name], config.grade.size);
     if (ownedTextures) ownedTextures.push(lutTex);
-    return lut3D(display, texture3D(lutTex), config.grade.size, gradeAmount).rgb;
+    return texture3D(lutTex);
   });
-  let rgb = graded.reduce((sum, g, i) => {
-    const part = g.mul(ctx.hourly.grades.element(i));
-    return sum ? sum.add(part) : part;
-  }, null);
-
-  if (customLut) {
-    const customRgb = lut3D(vec4(rgb, 1), customLut.texNode, customLut.size, gradeAmount).rgb;
-    rgb = mix(rgb, customRgb, customLut.mix);
-  }
+  // Pass texture3D nodes as Fn arguments so static graph traversal (e.g. dispose/tests) sees them,
+  // while skipping all 3D LUT texture fetches on the GPU when gradeAmount is 0.
+  let rgb = Fn(([disp, ...luts]) => {
+    const out = disp.rgb.toVar();
+    If(gradeAmount.greaterThan(0.001), () => {
+      let sum = null;
+      for (let i = 0; i < luts.length; i++) {
+        const g = lut3D(disp, luts[i], config.grade.size, gradeAmount).rgb;
+        const part = g.mul(ctx.hourly.grades.element(i));
+        sum = sum ? sum.add(part) : part;
+      }
+      if (sum) out.assign(sum);
+      if (customLut) {
+        If(customLut.mix.greaterThan(0.001), () => {
+          const customRgb = lut3D(vec4(out, 1), customLut.texNode, customLut.size, gradeAmount).rgb;
+          out.assign(mix(out, customRgb, customLut.mix));
+        });
+      }
+    });
+    return out;
+  })(display, ...lutTexNodes);
 
   // Live parametric color grading (zero shader rebuilds)
   if (ctx.liveGrade) rgb = applyLiveColorGrade(rgb, ctx.liveGrade);

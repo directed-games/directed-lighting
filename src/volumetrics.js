@@ -212,19 +212,22 @@ export function createScreenSpaceGodrays({
   const samples = Math.max(8, Math.min(32, C.radialSamples || 20));
 
   const shaftNode = Fn(() => {
-    const delta = screenUV.sub(sunUV).div(float(samples)).mul(0.85);
-    const coord = screenUV.toVar();
-    const illum = float(1.0).toVar();
-    const accum = float(0.0).toVar();
-    for (let i = 0; i < samples; i++) {
-      coord.subAssign(delta);
-      const d = depthNode.sample(coord.clamp(0.001, 0.999)).r;
-      const open = step(0.9995, d);
-      accum.addAssign(open.mul(illum).mul(C.radialWeight / samples));
-      illum.mulAssign(C.radialDecay);
-    }
+    const gain = visibility.mul(strength);
     const radialFade = float(1).sub(smoothstep(0.0, 1.15, screenUV.sub(sunUV).length()));
-    return sunColor.mul(accum.mul(radialFade).mul(visibility).mul(strength));
+    const accum = float(0.0).toVar();
+    If(gain.mul(radialFade).greaterThan(0.001), () => {
+      const delta = screenUV.sub(sunUV).div(float(samples)).mul(0.85);
+      const coord = screenUV.toVar();
+      const illum = float(1.0).toVar();
+      for (let i = 0; i < samples; i++) {
+        coord.subAssign(delta);
+        const d = depthNode.sample(coord.clamp(0.001, 0.999)).r;
+        const open = step(0.9995, d);
+        accum.addAssign(open.mul(illum).mul(C.radialWeight / samples));
+        illum.mulAssign(C.radialDecay);
+      }
+    });
+    return sunColor.mul(accum.mul(radialFade).mul(gain));
   })();
 
   const proj = new THREE.Vector3(), camDir = new THREE.Vector3();
