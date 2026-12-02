@@ -1,7 +1,7 @@
 // Keyframed 24-hour day/night cycle driving the sky, sun/moon directional light, fog, exposure,
 // baked lightmap/glowmap scaling, tinted LightProbeGrids, hourly 3D LUT grades, and bloom.
 import * as THREE from 'three/webgpu';
-import { ATMOSPHERE, DEFAULT_LIGHT } from './sky.js';
+import { ATMOSPHERE, DEFAULT_LIGHT, sunlightAtElevation } from './sky.js';
 import { POST, GRADE_NAMES } from './post.js';
 import { setProbeTint } from './probeTint.js';
 import { defaultContext } from './context.js';
@@ -62,6 +62,8 @@ export function createDaylight({
   probes = [],
   sunToward = DEFAULT_LIGHT.sun.toward,
   sunIntensity = DEFAULT_LIGHT.sun.intensity,
+  sunModel: initialSunModel = 'keys',
+  physicalSun = null,
   hour: initialHour = null,
   minutes: initialMinutes = null,
   query = null,
@@ -73,6 +75,8 @@ export function createDaylight({
   exposureTarget = renderer,
 } = {}) {
   const D = configOverrides ? { ...DAY, ...configOverrides } : DAY;
+  let sunModel = initialSunModel === 'physical' || initialSunModel === 'auto' ? initialSunModel : 'keys';
+  const usePhysicalSun = () => sunModel === 'physical' || (sunModel === 'auto' && sky && sky.model === 'physical');
   let tilt = tiltFor(sunToward);
   const baked = new THREE.Vector3(...sunToward).normalize();
   const M = (sky && sky.atmosphere && sky.atmosphere.moons && sky.atmosphere.moons[0]) || ATMOSPHERE.moons[0];
@@ -119,15 +123,33 @@ export function createDaylight({
     u.stars.value = mixNum(a.stars, b.stars, t);
     u.spin.value = (hour / 24) * Math.PI * 2;
 
-    const up = sunAt(hour, tilt, dir, D).y > 0;
-    const sunStrength = mixNum(a.sun[1], b.sun[1], t);
-    mixColour(a.sun[0], b.sun[0], t, u.sunColour.value);
-    if (up && sunStrength > 0) {
-      sky.setLight(dir, mixColour(a.sun[0], b.sun[0], t, c1), sunStrength);
-      u.sunShown.value = 1;
+    const sunVec = sunAt(hour, tilt, dir, D);
+    const up = sunVec.y > 0;
+    if (usePhysicalSun()) {
+      const elevationDeg = Math.asin(THREE.MathUtils.clamp(sunVec.y, -1, 1)) * (180 / Math.PI);
+      const { normalized } = sunlightAtElevation(Math.max(0, elevationDeg), { color: c1, ...(physicalSun || {}) });
+      u.sunColour.value.copy(c1);
+      if (up) {
+        const horizonFade = THREE.MathUtils.smoothstep(elevationDeg, 0, 2.0);
+        const sunStrength = normalized * sunIntensity * horizonFade;
+        sky.setLight(dir, c1, sunStrength);
+        u.sunShown.value = 1;
+      } else {
+        const moonFloor = physicalSun && physicalSun.moonFloor != null ? physicalSun.moonFloor : 0.25;
+        const moonStrength = Math.max(mixNum(a.moon[1], b.moon[1], t), moonFloor);
+        sky.setLight(moon, mixColour(a.moon[0], b.moon[0], t, c1), moonStrength);
+        u.sunShown.value = 0;
+      }
     } else {
-      sky.setLight(moon, mixColour(a.moon[0], b.moon[0], t, c1), mixNum(a.moon[1], b.moon[1], t));
-      u.sunShown.value = up ? 1 : 0;
+      const sunStrength = mixNum(a.sun[1], b.sun[1], t);
+      mixColour(a.sun[0], b.sun[0], t, u.sunColour.value);
+      if (up && sunStrength > 0) {
+        sky.setLight(dir, mixColour(a.sun[0], b.sun[0], t, c1), sunStrength);
+        u.sunShown.value = 1;
+      } else {
+        sky.setLight(moon, mixColour(a.moon[0], b.moon[0], t, c1), mixNum(a.moon[1], b.moon[1], t));
+        u.sunShown.value = up ? 1 : 0;
+      }
     }
 
     ctx.sun.dir.value.copy(sky.sunDir);
@@ -184,6 +206,8 @@ export function createDaylight({
     get adaptation() { return adaptation; },
     setGradeOverride(name) { gradeOverride = name && gradeNames.includes(name) ? name : null; apply(); },
     get gradeOverride() { return gradeOverride; },
+    setSunModel(mode) { sunModel = mode === 'physical' || mode === 'auto' ? mode : 'keys'; apply(); },
+    get sunModel() { return sunModel; },
     apply,
     update(dt) {
       if (!rate) return;

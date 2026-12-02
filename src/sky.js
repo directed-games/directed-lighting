@@ -6,7 +6,7 @@ import * as THREE from 'three/webgpu';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   Fn, uniform, vec2, vec3, vec4, float, mix, smoothstep, max, dot, normalize, exp, sqrt, clamp, positionWorld, positionLocal, cameraPosition, time,
-  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If, Loop,
+  mx_fractal_noise_float, fog, instancedBufferAttribute, uv, sin, fract, abs, select, If, Loop, mrt,
 } from 'three/tsl';
 import { WIND } from './wind.js';
 import { defaultContext } from './context.js';
@@ -70,6 +70,90 @@ export const PHYSICAL_SKY_DEFAULTS = {
   groundAlbedo: [0.22, 0.2, 0.18],
   steps: 10,
 };
+
+/**
+ * Physical daylight air-mass parameters (adapted from mrdoob, Codevember 2026 Day 19, MIT).
+ * Models a 5,778 K solar photosphere at 128,000 lux TOA dimmed per channel along Kasten-Young air mass.
+ */
+export const PHYSICAL_SUN_DEFAULTS = {
+  solarLux: 128000,
+  solarKelvin: 5778,
+  skyKelvin: 13000,
+  wavelengths: [0.61, 0.55, 0.465],
+  turbidity: 0.045,
+  angstrom: 1.3,
+  ozone: 0.29,
+  ozoneAbsorption: [0.12, 0.085, 0.01],
+  referenceElevation: 60,
+};
+
+/**
+ * Converts a correlated colour temperature in kelvin (1,667–25,000 K) to unit-luminance
+ * linear Rec. 709 RGB (Kang et al. 2002; adapted from mrdoob, Codevember 2026 Day 19, MIT).
+ */
+export function kelvinToLinear(kelvin, target = new THREE.Color()) {
+  const T = Math.max(1667, Math.min(25000, kelvin));
+  const t = 1e3 / T, t2 = t * t, t3 = t2 * t;
+  const x = T <= 4000
+    ? -0.2661239 * t3 - 0.234358 * t2 + 0.8776956 * t + 0.17991
+    : -3.0258469 * t3 + 2.1070379 * t2 + 0.2226347 * t + 0.24039;
+  const x2 = x * x, x3 = x2 * x;
+  const y = T <= 2222
+    ? -1.1063814 * x3 - 1.3481102 * x2 + 2.18555832 * x - 0.20219683
+    : T <= 4000
+      ? -0.9549476 * x3 - 1.37418593 * x2 + 2.09137015 * x - 0.16748867
+      : 3.081758 * x3 - 5.8733867 * x2 + 3.75112997 * x - 0.37001483;
+  const X = x / y, Z = (1 - x - y) / y;
+  const r = Math.max(0, 3.2404542 * X - 1.5371385 - 0.4985314 * Z);
+  const g = Math.max(0, -0.969266 * X + 1.8760108 + 0.041556 * Z);
+  const b = Math.max(0, 0.0556434 * X - 0.2040259 + 1.0572252 * Z);
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b || 1;
+  return target.setRGB(r / luminance, g / luminance, b / luminance);
+}
+
+/**
+ * Clear-sky horizontal illuminance in lux at `elevationDeg` (Krochmann & Seidl;
+ * adapted from mrdoob, Codevember 2026 Day 19, MIT).
+ */
+export function clearSkyIlluminance(elevationDeg) {
+  const s = Math.max(0, Math.sin(elevationDeg * Math.PI / 180));
+  return (0.8 + 15.5 * Math.sqrt(s)) * 1000;
+}
+
+const _refColor = new THREE.Color();
+
+/**
+ * Physical direct sunlight colour (unit-luminance linear RGB) and illuminance (lux + normalized 0..~1)
+ * from solar elevation in degrees via Kasten-Young air mass and Rayleigh/Mie/Ozone transmittance
+ * (adapted from mrdoob, Codevember 2026 Day 19, MIT).
+ */
+export function sunlightAtElevation(elevationDeg, {
+  color = new THREE.Color(),
+  solarLux = PHYSICAL_SUN_DEFAULTS.solarLux,
+  solarKelvin = PHYSICAL_SUN_DEFAULTS.solarKelvin,
+  wavelengths = PHYSICAL_SUN_DEFAULTS.wavelengths,
+  turbidity = PHYSICAL_SUN_DEFAULTS.turbidity,
+  angstrom = PHYSICAL_SUN_DEFAULTS.angstrom,
+  ozone = PHYSICAL_SUN_DEFAULTS.ozone,
+  ozoneAbsorption = PHYSICAL_SUN_DEFAULTS.ozoneAbsorption,
+  referenceElevation = PHYSICAL_SUN_DEFAULTS.referenceElevation,
+} = {}) {
+  const transmit = (deg, target) => {
+    const h = Math.max(0, deg);
+    const airMass = 1 / (Math.sin(h * Math.PI / 180) + 0.50572 * (h + 6.07995) ** -1.6364);
+    kelvinToLinear(solarKelvin, target);
+    const tr = wavelengths.map((l, i) => Math.exp(-(0.008735 * l ** -4.08 + turbidity * l ** -angstrom + ozone * ozoneAbsorption[i]) * airMass));
+    target.setRGB(target.r * tr[0], target.g * tr[1], target.b * tr[2]);
+    const lum = 0.2126 * target.r + 0.7152 * target.g + 0.0722 * target.b || 1e-6;
+    target.multiplyScalar(1 / lum);
+    return { lum, airMass };
+  };
+  const { lum, airMass } = transmit(elevationDeg, color);
+  const ref = transmit(referenceElevation, _refColor);
+  const illuminance = elevationDeg > 0 ? solarLux * lum : 0;
+  const normalized = elevationDeg > 0 ? lum / Math.max(1e-6, ref.lum) : 0;
+  return { illuminance, normalized, airMass, color };
+}
 
 const lin = (hex) => { const c = new THREE.Color(hex); return vec3(c.r, c.g, c.b); };
 
@@ -552,6 +636,8 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
     };
     for (let i = 0; i < count * 4; i++) seeds[i] = random();
     const material = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    // Additive drifting dust motes must not write bogus motion vectors into TRAA velocity MRT.
+    material.mrtNode = mrt({ velocity: vec2(0) });
     const seed = instancedBufferAttribute(new THREE.InstancedBufferAttribute(seeds, 4));
     const drift = vec3(...D.drift).mul(time).add(vec3(
       sin(time.mul(0.31).add(seed.w.mul(40))),
@@ -580,6 +666,8 @@ export function createDust(scene, quality = {}, sky, { atmosphere = null, contex
   if (cards > 0) {
     const geometry = new THREE.PlaneGeometry(H.size * worldScale, H.size * worldScale * 0.3);
     const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    // Transparent haze cards write zero velocity so they do not perturb TRAA history on geometry behind them.
+    material.mrtNode = mrt({ velocity: vec2(0) });
     const c = uv().sub(0.5);
     const soft = smoothstep(0.5, 0.0, abs(c.x)).mul(smoothstep(0.5, 0.1, abs(c.y)));
     const n = mx_fractal_noise_float(vec3(positionWorld.xz.mul(0.08 / worldScale), time.mul(0.03)), 3, 2.0, 0.5).mul(0.5).add(0.5);

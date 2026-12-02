@@ -334,13 +334,17 @@ export interface SceneExposureMeter {
   readonly speedDown: number;
   setAdaptationSpeeds(up?: number, down?: number): void;
   setPercentiles(low: number, high: number): void;
+  readonly skyWeight: number;
+  setSkyWeight(weight: number, fadeStart?: number | null, fadeEnd?: number | null): void;
+  readonly highlightHeadroom: number;
+  setHighlightHeadroom(stops: number): void;
   notifyCut(): void;
   reset(): void;
   step(dt?: number): void;
   readbackAsync(): Promise<{ gain: number; targetGain: number; meanLuma: number; frame: number }>;
   dispose(): void;
 }
-export function createSceneExposureMeter(inputNode: any, renderer: THREE.WebGPURenderer, options?: Partial<typeof EXPOSURE_METER_DEFAULTS> & { enabled?: boolean }): SceneExposureMeter;
+export function createSceneExposureMeter(inputNode: any, renderer: THREE.WebGPURenderer, options?: Partial<typeof EXPOSURE_METER_DEFAULTS> & { enabled?: boolean; depthNode?: any; camera?: THREE.Camera | null }): SceneExposureMeter;
 
 export const PASS_BUCKETS: Array<'shadow' | 'prepass' | 'scene' | 'ao' | 'gi' | 'reflections' | 'volumetrics' | 'post' | 'compute'>;
 export const LIGHTING_BUDGET_DEFAULTS: Record<string, any>;
@@ -398,6 +402,25 @@ export const DEFAULT_LIGHT: any;
 export const PROBES: { cubemapSize: number; near: number; far: number; atLightmapLevel: boolean };
 export const SUN_SHADOW: { margin: number; bias: number; normalBias: number; radius: number };
 export const PHYSICAL_SKY_DEFAULTS: Record<string, any>;
+export const PHYSICAL_SUN_DEFAULTS: {
+  solarLux: number;
+  solarKelvin: number;
+  skyKelvin: number;
+  wavelengths: [number, number, number];
+  turbidity: number;
+  angstrom: number;
+  ozone: number;
+  ozoneAbsorption: [number, number, number];
+  referenceElevation: number;
+};
+export function kelvinToLinear(kelvin: number, target?: THREE.Color): THREE.Color;
+export function clearSkyIlluminance(elevationDeg: number): number;
+export function sunlightAtElevation(elevationDeg: number, options?: Partial<typeof PHYSICAL_SUN_DEFAULTS> & { color?: THREE.Color }): {
+  illuminance: number;
+  normalized: number;
+  airMass: number;
+  color: THREE.Color;
+};
 export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, lightInput?: any, quality?: Partial<QualityPreset>, options?: {
   atmosphere?: any; shadowConfig?: any; wind?: typeof WIND; context?: LightingContext; worldScale?: number;
   model?: 'stylized' | 'physical';
@@ -471,6 +494,8 @@ export function createDaylight(options: {
   probes?: any[];
   sunToward?: [number, number, number];
   sunIntensity?: number;
+  sunModel?: 'keys' | 'physical' | 'auto';
+  physicalSun?: (Partial<typeof PHYSICAL_SUN_DEFAULTS> & { moonFloor?: number }) | null;
   hour?: number | null;
   minutes?: number | null;
   query?: URLSearchParams | null;
@@ -492,6 +517,8 @@ export function createDaylight(options: {
   readonly adaptation: number;
   setGradeOverride(name: string | null): void;
   readonly gradeOverride: string | null;
+  setSunModel(mode: 'keys' | 'physical' | 'auto'): void;
+  readonly sunModel: 'keys' | 'physical' | 'auto';
   apply(): void;
   update(dt: number): void;
 };
@@ -574,9 +601,21 @@ export const GRADE_NAMES: string[];
 export function makeGradeLUT(grade: any, size?: number): THREE.Data3DTexture;
 export function makeIdentityLUT(size?: number): THREE.Data3DTexture;
 export function displayOf(colour: any, gradeAmount?: any, options?: { config?: any; customLut?: any; context?: LightingContext }): any;
+export interface WorldVelocity {
+  still: any;
+  moving(step: any): any;
+  sky(dir: any): any;
+  zero: any;
+  seen: UniformNode<THREE.Matrix4>;
+  seenBefore: UniformNode<THREE.Matrix4>;
+  update(camera: THREE.Camera): void;
+  reset(): void;
+}
+export function createWorldVelocity(): WorldVelocity;
 export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, quality?: Partial<QualityPreset>, options?: {
   tone?: 'aces' | 'agx' | 'neutral';
   occlusion?: THREE.Scene | null;
+  contactDepth?: 'auto' | 'prepass' | 'scene';
   volumetricScene?: THREE.Scene | null;
   froxelFog?: any;
   sun?: THREE.DirectionalLight | null;
@@ -617,8 +656,16 @@ export function createPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   setRayTracing(tracer: { aoNode(): any; shadowNode(): any } | null): void;
   /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
   ao: any | null;
+  /** Screen-space contact shadow (`SSSNode`) pass (prepass or scene-depth fallback), or null when off. */
+  contact: any | null;
   /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
   prePass: any | null;
+  /** World-space motion vector helper (non-null when TRAA/TAAU/motionBlur is active) for static/clipmap meshes. */
+  worldVelocity: WorldVelocity | null;
+  /** Active TRAA pass when `quality.aa === 'traa'`, else null. */
+  traa: any | null;
+  /** Bloom pass when `quality.bloom` is enabled, else null. */
+  bloom: any | null;
   setCustomLUT(lutTexture: THREE.Data3DTexture | null, size?: number): void;
   setOverlay(mode: 'none' | 'false-color' | 'clipping'): 'none' | 'false-color' | 'clipping';
   readonly overlay: 'none' | 'false-color' | 'clipping';

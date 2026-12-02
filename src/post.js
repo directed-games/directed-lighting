@@ -10,7 +10,8 @@ import {
   pass, mrt, output, velocity, normalView, metalness, roughness, diffuseColor,
   int, min, renderOutput, vec3, vec4, float, uniform, screenUV, screenCoordinate, time,
   fract, dot, vec2, luminance, mix, select, texture3D, context,
-  convertToTexture, perspectiveDepthToViewZ, positionView, smoothstep, abs, rtt,
+  convertToTexture, perspectiveDepthToViewZ, positionView, positionWorld, positionLocal, normalize,
+  smoothstep, abs, rtt, sin,
   interleavedGradientNoise, Fn, If,
 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
@@ -325,9 +326,71 @@ function buildPostNode(colorNode, quality, P, ctx, amount, lut, ownsLut) {
   };
 }
 
+/**
+ * World-space motion vector helper for TRAA / TAAU / motion blur
+ * (adapted from mrdoob, Codevember 2026 Day 19 `materials.js`, MIT).
+ *
+ * Computes NDC screen motion directly from unjittered `seen` / `seenBefore` camera view-projection
+ * matrices and `positionWorld`. Use `still` on static geometry and camera-snapping clipmap rings so
+ * model-matrix snaps never emit bogus velocity spikes, `sky(dir)` on infinity sky domes, `moving(step)`
+ * on displaced movers, and `zero` on additive particles/fog. Call `update(camera)` each frame before
+ * `pipeline.render()` while `camera.projectionMatrix` is unjittered.
+ */
+export function createWorldVelocity() {
+  const seen = uniform(new THREE.Matrix4());
+  const seenBefore = uniform(new THREE.Matrix4());
+  const rotSeen = uniform(new THREE.Matrix4());
+  const rotBefore = uniform(new THREE.Matrix4());
+  const _rotView = new THREE.Matrix4();
+  let initialized = false;
+
+  const projectDelta = (curM, prevM, curP, prevP) => {
+    const now = curM.mul(curP);
+    const before = prevM.mul(prevP);
+    return now.xy.div(now.w).sub(before.xy.div(before.w));
+  };
+
+  const still = projectDelta(seen, seenBefore, vec4(positionWorld, 1), vec4(positionWorld, 1));
+  const moving = (step) => projectDelta(seen, seenBefore, vec4(positionWorld, 1), vec4(positionWorld.sub(step), 1));
+  const sky = (dir) => projectDelta(rotSeen, rotBefore, vec4(dir, 1), vec4(dir, 1));
+  const zero = vec2(0);
+
+  return {
+    still,
+    moving,
+    sky,
+    zero,
+    seen,
+    seenBefore,
+    /** Updates unjittered current/previous view-projection matrices from `camera`. */
+    update(camera) {
+      camera.updateMatrixWorld();
+      if (initialized) {
+        seenBefore.value.copy(seen.value);
+        rotBefore.value.copy(rotSeen.value);
+      }
+      seen.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      // Strip translation for infinity-parallax sky rotation velocity.
+      _rotView.copy(camera.matrixWorldInverse);
+      _rotView.elements[12] = 0;
+      _rotView.elements[13] = 0;
+      _rotView.elements[14] = 0;
+      rotSeen.value.multiplyMatrices(camera.projectionMatrix, _rotView);
+      if (!initialized) {
+        seenBefore.value.copy(seen.value);
+        rotBefore.value.copy(rotSeen.value);
+        initialized = true;
+      }
+    },
+    /** Resets previous matrices on the next `update()` (e.g. after a hard camera cut). */
+    reset() { initialized = false; },
+  };
+}
+
 export function createPost(renderer, scene, camera, quality = {}, {
   tone = POST.tone,
   occlusion = null,
+  contactDepth = 'auto',
   volumetricScene = null,
   froxelFog = null,
   raytracing = null,
@@ -361,6 +424,13 @@ export function createPost(renderer, scene, camera, quality = {}, {
   const needsDiffuse = useSSGI || useVXGI || ssrStochastic;
 
   const scenePass = pass(scene, camera, useTemporal || !quality.msaa ? { samples: 0 } : undefined);
+  const worldVelocity = moving ? createWorldVelocity() : null;
+  let domeVelocityWired = false;
+  if (moving && sky && sky.dome && sky.dome.material) {
+    // Infinity-parallax rotational velocity on sky dome prevents skyline TRAA ghosting/flicker.
+    sky.dome.material.mrtNode = mrt({ velocity: worldVelocity.sky(normalize(positionLocal)) });
+    domeVelocityWired = true;
+  }
   if (moving || mirror || needsNormals) {
     const targets = mrt({
       output,
@@ -428,9 +498,14 @@ export function createPost(renderer, scene, camera, quality = {}, {
 
   // SSGI computes its own ambient occlusion term, so GTAO on top would darken twice. VXGI keeps GTAO:
   // its voxel AO is too coarse for creases, and is only used when GTAO is not running.
+  // Screen-space contact shadows (`SSSNode`) are decoupled from `quality.ao` so they still work when
+  // GTAO is disabled, and can fall back to `scenePass` depth when no `occlusion` prepass scene is used.
   const useAO = !!quality.ao && !useSSGI;
-  const useContact = !!(quality.ao && quality.contact && sun);
-  if (occlusion && (useAO || useContact)) {
+  const useContact = !!(quality.contact && sun);
+  const usePrepassContact = useContact && !!occlusion && contactDepth !== 'scene';
+  const useSceneContact = useContact && !usePrepassContact;
+  let contactPass = null;
+  if (occlusion && (useAO || usePrepassContact)) {
     aoCamera = new THREE.PerspectiveCamera();
     near = uniform(camera.near);
     far = uniform(camera.far);
@@ -449,13 +524,14 @@ export function createPost(renderer, scene, camera, quality = {}, {
     }
 
     let contact = float(1);
-    if (useContact) {
+    if (usePrepassContact) {
       const sssPass = sss(preDepth, aoCamera, sun);
       sssPass.maxDistance.value = P.contact.length;
       sssPass.thickness.value = P.contact.thickness;
       sssPass.quality.value = quality.contact.quality;
       sssPass.resolutionScale = quality.contact.scale * scale;
       contact = sssPass.getTextureNode().sample(screenUV).r;
+      contactPass = sssPass;
     }
     // Nearest filtering makes this texture unfilterable, so every lit material reads it with
     // `textureLoad` and spends none of WebGPU's 16 samplers per shader stage on it. It is the same
@@ -470,12 +546,24 @@ export function createPost(renderer, scene, camera, quality = {}, {
     const read = packed.sample(screenUV);
     const own = float(1).sub(smoothstep(P.ao.match, P.ao.match * 3, abs(positionView.z.sub(read.g)).div(positionView.z.negate().mul(0.02).add(1))));
     if (aoPass) aoTerms.push(mix(float(1), read.r, own.mul(quality.ao.amount)));
-    if (useContact) shadowTerms.push(mix(float(1), read.b, own.mul(P.contact.amount)));
+    if (usePrepassContact) shadowTerms.push(mix(float(1), read.b, own.mul(P.contact.amount)));
   }
 
   installLightingContext();
   // Optional real-time GPU BVH ray-traced sun shadows & RTAO
   setRayTracing(raytracing);
+
+  // Scene-depth fallback for SSS contact shadows when no occlusion prepass scene is used (e.g. procedural terrains).
+  if (useSceneContact) {
+    contactPass = sss(depth, camera, sun);
+    contactPass.maxDistance.value = P.contact.length;
+    contactPass.thickness.value = P.contact.thickness;
+    contactPass.quality.value = quality.contact.quality;
+    contactPass.resolutionScale = quality.contact.scale * scale;
+    const isScene = depth.r.lessThan(0.99999).select(float(1), float(0));
+    const contactFactor = contactPass.getTextureNode().sample(screenUV).r;
+    colour = vec4(colour.rgb.mul(mix(float(1), contactFactor, isScene.mul(P.contact.amount))), colour.a);
+  }
 
   // Real-time Screen-Space Reflections (SSR) for curved metals & glossy walls
   // Supports first-gen mirror SSR and second-gen stochastic GGX SSR + optional RecurrentDenoiseNode.
@@ -534,17 +622,30 @@ export function createPost(renderer, scene, camera, quality = {}, {
     // `getGINode()` is irradiance (mean cone radiance x PI); a Lambert surface reflects albedo / PI of it.
     const bounce = albedo.rgb.mul(vxGI.rgb).div(Math.PI);
     // With GTAO in the scene pass the frame is already occluded; the voxel AO would darken it twice.
-    const lit = aoPass ? colour.rgb : colour.rgb.mul(mix(float(1), vxAO.r, 0.55));
+    // Mask voxel AO off sky and bright direct-sun highlights so only shaded/indirect light is attenuated.
+    const vxScene = depth.r.lessThan(0.99999).select(float(1), float(0));
+    const vxSunLo = vxCfg.sunThreshold ?? 3.5;
+    const vxSunlit = smoothstep(vxSunLo, vxSunLo * 2.5, luminance(colour.rgb));
+    const vxKeep = mix(float(1), vxAO.r, vxScene.mul(vxSunlit.oneMinus()).mul(0.55));
+    const lit = aoPass ? colour.rgb : colour.rgb.mul(vxKeep);
     colour = vec4(lit.add(bounce), colour.a);
   }
 
   // Real-time Screen-Space Global Illumination (SSGI) + optional RecurrentDenoiseNode
+  // Energy-conserving masking & input clamp adapted from mrdoob, Codevember 2026 Day 19 (`post-processing.js`, MIT):
+  //   1. Clamp bright sunlit patches fed into SSGI so they do not sparkle.
+  //   2. Convert Three's linear horizon fraction (1 - 2h/pi) to cosine-weighted sin^2(ao * pi/2).
+  //   3. Mask AO off sky and direct-sunlit highlights so direct sun is never darkened in creases.
   let ssgiPass = null;
   let ssgiDenoise = null;
   if (useSSGI) {
     const giCfg = typeof quality.ssgi === 'object' ? quality.ssgi : {};
     const giNorm = scenePass.getTextureNode('normal');
-    ssgiPass = ssgi(colour, depth, giNorm, camera);
+    const giMax = giCfg.maxInput ?? 24;
+    const giInput = Number.isFinite(giMax)
+      ? rtt(vec4(colour.rgb.min(giMax), 1), null, null, { resolutionScale: scale })
+      : colour;
+    ssgiPass = ssgi(giInput, depth, giNorm, camera);
     ssgiPass.resolutionScale = (giCfg.scale ?? 0.5) * scale;
     ssgiPass.sliceCount.value = giCfg.slices ?? 1;
     ssgiPass.stepCount.value = giCfg.steps ?? 10;
@@ -566,7 +667,13 @@ export function createPost(renderer, scene, camera, quality = {}, {
       });
       gi = ssgiDenoise;
     }
-    colour = vec4(colour.rgb.mul(mix(float(1), giAO.r, 0.5)).add(albedo.rgb.mul(gi.rgb)), colour.a);
+    const giOpen = giCfg.cosineAO === false ? giAO.r : sin(giAO.r.clamp(0, 1).mul(Math.PI / 2)).pow(2);
+    const giScene = depth.r.lessThan(0.99999).select(float(1), float(0));
+    const giSunLo = giCfg.sunThreshold ?? 3.5;
+    const giSunlit = smoothstep(giSunLo, giSunLo * 2.5, luminance(colour.rgb));
+    const giAoStrength = giCfg.aoStrength ?? 0.5;
+    const giKeep = mix(float(1), giOpen, giScene.mul(giSunlit.oneMinus()).mul(giAoStrength));
+    colour = vec4(colour.rgb.mul(giKeep).add(albedo.rgb.mul(gi.rgb).mul(giScene)), colour.a);
   }
 
   // Optional 3-pass WebGPU Compute Froxel Volumetric Fog (single hardware trilinear fetch)
@@ -612,8 +719,43 @@ export function createPost(renderer, scene, camera, quality = {}, {
     }
   }
 
+  const low = (node) => rtt(node, null, null, { resolutionScale: scale });
+
+  // Resolve temporal AA (TRAA / TAAU) BEFORE bloom so bloom never smears jittered sub-pixel
+  // highlights or horizon silhouettes across the temporal neighborhood clamp (Day 19 ordering).
+  let traaPass = null;
+  if (useTAAU) {
+    if (scale < 1 && !colour.isPassTextureNode) colour = low(colour);
+    colour = taau(colour, depth, scenePass.getTextureNode('velocity'), camera);
+  } else if (useTRAA) {
+    if (scale < 1 && !colour.isPassTextureNode) colour = low(colour);
+    traaPass = traa(colour, depth, scenePass.getTextureNode('velocity'), camera);
+    if (scale < 1) {
+      const offset = traaPass.setViewOffset.bind(traaPass), before = traaPass.updateBefore.bind(traaPass);
+      traaPass.setViewOffset = (w, h) => offset(Math.round(w * scale), Math.round(h * scale));
+      let madeFor = '';
+      traaPass.updateBefore = (frame) => {
+        before(frame);
+        const history = traaPass._historyRenderTarget, current = traaPass.depthNode.value;
+        if (!history || !current || !current.image || current.image.width !== history.width || current.image.height !== history.height) return;
+        const key = `${history.width}x${history.height}`;
+        if (madeFor !== key) {
+          const fresh = new THREE.DepthTexture(history.width, history.height);
+          fresh.format = current.format;
+          fresh.type = current.type;
+          history.depthTexture.dispose();
+          history.depthTexture = fresh;
+          traaPass._previousDepthNode.value = fresh;
+          madeFor = key;
+        }
+        frame.renderer.copyTextureToTexture(current, history.depthTexture);
+      };
+    }
+    colour = traaPass;
+  }
+
   if (quality.bloom) {
-    ({ colour, bloomPass } = addBloom(colour, P, ctx, scale));
+    ({ colour, bloomPass } = addBloom(colour, P, ctx, useTAAU ? 1 : scale));
     if (quality.lensflare) {
       const lfCfg = typeof quality.lensflare === 'object' ? { ...P.lensflare, ...quality.lensflare } : P.lensflare;
       const flare = lensflare(bloomPass, {
@@ -641,41 +783,10 @@ export function createPost(renderer, scene, camera, quality = {}, {
     dofControls = { focusDistance, focalLength, bokehScale, _near: camNear, _far: camFar };
   }
 
-  const low = (node) => rtt(node, null, null, { resolutionScale: scale });
   if (quality.motionBlur) {
     const MB = P.motionBlur;
     const v = scenePass.getTextureNode('velocity').xy.mul(MB.amount), len = v.length();
     colour = motionBlur(low(colour), v.mul(min(float(1), float(MB.most).div(len.max(1e-6)))), int(MB.samples));
-  }
-
-  if (useTAAU) {
-    if (scale < 1 && bloomPass) colour = low(colour);
-    colour = taau(colour, depth, scenePass.getTextureNode('velocity'), camera);
-  } else if (useTRAA) {
-    if (scale < 1 && bloomPass) colour = low(colour);
-    const traaPass = traa(colour, depth, scenePass.getTextureNode('velocity'), camera);
-    if (scale < 1) {
-      const offset = traaPass.setViewOffset.bind(traaPass), before = traaPass.updateBefore.bind(traaPass);
-      traaPass.setViewOffset = (w, h) => offset(Math.round(w * scale), Math.round(h * scale));
-      let madeFor = '';
-      traaPass.updateBefore = (frame) => {
-        before(frame);
-        const history = traaPass._historyRenderTarget, current = traaPass.depthNode.value;
-        if (!history || !current || !current.image || current.image.width !== history.width || current.image.height !== history.height) return;
-        const key = `${history.width}x${history.height}`;
-        if (madeFor !== key) {
-          const fresh = new THREE.DepthTexture(history.width, history.height);
-          fresh.format = current.format;
-          fresh.type = current.type;
-          history.depthTexture.dispose();
-          history.depthTexture = fresh;
-          traaPass._previousDepthNode.value = fresh;
-          madeFor = key;
-        }
-        frame.renderer.copyTextureToTexture(current, history.depthTexture);
-      };
-    }
-    colour = traaPass;
   }
 
   // GPU scene exposure metering on a small pre-tonemap HDR image (zero GPU cost while disabled;
@@ -683,6 +794,8 @@ export function createPost(renderer, scene, camera, quality = {}, {
   const meterCfg = typeof exposureMeterOption === 'object' && exposureMeterOption ? exposureMeterOption : {};
   const exposureMeter = createSceneExposureMeter(colour, renderer, {
     enabled: exposureMeterOption === true || !!meterCfg.enabled,
+    depthNode: depth,
+    camera,
     ...meterCfg,
   });
   colour = exposureMeter.node;
@@ -756,8 +869,16 @@ export function createPost(renderer, scene, camera, quality = {}, {
     setRayTracing,
     /** GTAO pass, or null when AO is off or SSGI supplies occlusion instead. */
     ao: aoPass,
+    /** Screen-space contact shadow (`SSSNode`) pass (prepass or scene-depth fallback), or null when off. */
+    contact: contactPass,
     /** Depth/normal prepass feeding GTAO and contact shadows, or null when neither runs. */
     prePass,
+    /** World-space motion vector helper (non-null when TRAA/TAAU/motionBlur is active) for static/clipmap meshes. */
+    worldVelocity,
+    /** Active TRAA pass when `quality.aa === 'traa'`, else null. */
+    traa: traaPass,
+    /** Bloom pass when `quality.bloom` is enabled, else null. */
+    bloom: bloomPass,
     /** Installs a loaded `.cube` 3D LUT texture live (pass null to revert to hourly LUTs). */
     setCustomLUT: customLut.set,
     /** The LUT slot: `activeTexture` and `size.value` hold the installed `.cube` LUT, if any. */
@@ -807,11 +928,15 @@ export function createPost(renderer, scene, camera, quality = {}, {
         godraysCtrl.update(camera, dir, col, shown);
       }
       if (mirror) mirror.update();
+      if (worldVelocity) worldVelocity.update(camera);
       pipeline.render();
     },
     dispose() {
+      if (domeVelocityWired && sky && sky.dome && sky.dome.material) {
+        sky.dome.material.mrtNode = null;
+      }
       disposeGraph([
-        pipeline.outputNode, scenePass, scenePass.contextNode, prePass, aoPass,
+        pipeline.outputNode, scenePass, scenePass.contextNode, prePass, aoPass, contactPass,
         vxgiPass, ssrDenoise, ssgiDenoise, exposureMeter.node,
         volumetricCtrl && volumetricCtrl.volPass, godraysCtrl && godraysCtrl.godraysNode,
       ]);

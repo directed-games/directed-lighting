@@ -86,13 +86,25 @@ export { createDirectedLighting, prepareGLTF } from './rig.js';
 export { runChecks } from './check.js';
 export { adoptMaterials } from './adopt.js';
 export { createLedger } from './ledger.js';
-export { ATMOSPHERE, DEFAULT_LIGHT, PROBES, SUN_SHADOW, PHYSICAL_SKY_DEFAULTS, createSky, createDust } from './sky.js';
+export {
+  ATMOSPHERE,
+  DEFAULT_LIGHT,
+  PROBES,
+  SUN_SHADOW,
+  PHYSICAL_SKY_DEFAULTS,
+  PHYSICAL_SUN_DEFAULTS,
+  kelvinToLinear,
+  clearSkyIlluminance,
+  sunlightAtElevation,
+  createSky,
+  createDust,
+} from './sky.js';
 export { STARFIELD_DEFAULTS, generateStar, generateStarCatalog, createStarfield } from './starfield.js';
 export { DAY, sunAt, tiltFor, keysAt, createDaylight } from './daylight.js';
 export { WEATHER, createWeather } from './weather.js';
 export { STORM_DEFAULTS, createStormSystem } from './storm.js';
 export { createTourController, createSunScrubber, createFlashlight, captureScreenshot } from './tour.js';
-export { POST, hourly, GRADE_NAMES, makeGradeLUT, makeIdentityLUT, displayOf, createPost, createPostNode, createPostGrade } from './post.js';
+export { POST, hourly, GRADE_NAMES, makeGradeLUT, makeIdentityLUT, displayOf, createWorldVelocity, createPost, createPostNode, createPostGrade } from './post.js';
 export { REFLECT, reflectOutput, reflectBlend, groundReflect, createReflection } from './reflect.js';
 export { LAMP_LIGHTS, createLampPools, extractEmissiveSources, createLampPoolController } from './lamps.js';
 export {

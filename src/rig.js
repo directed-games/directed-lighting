@@ -261,6 +261,9 @@ export function createDirectedLighting(renderer, scene, camera, {
   froxelFog: froxelOption = false,
   volumes: volumesOption = null,
   skyModel = 'stylized',
+  sunModel = 'keys',
+  physicalSun = null,
+  contactDepth = 'auto',
   skyConfig = undefined,
   postConfig = undefined,
   context: userCtx = null,
@@ -385,7 +388,8 @@ export function createDirectedLighting(renderer, scene, camera, {
   // post: 'kit' renders the frame; rebuilt with the same options when the sun changes.
   const buildPost = () => createPost(renderer, scene, camera, quality, {
     ...(toneName ? { tone: toneName } : {}),
-    occlusion: quality.ao ? occlusionScene : null,
+    occlusion: (quality.ao || (quality.contact && contactDepth !== 'scene')) ? occlusionScene : null,
+    contactDepth,
     volumetricScene,
     froxelFog: froxel,
     exposureMeter: meterOpt,
@@ -421,6 +425,8 @@ export function createDirectedLighting(renderer, scene, camera, {
     still,
     hour,
     minutes: dayMinutes,
+    sunModel,
+    physicalSun,
     context: ctx,
     ...(privateExposure ? { exposureTarget: privateExposure } : {}),
   });
@@ -1057,11 +1063,12 @@ export function createDirectedLighting(renderer, scene, camera, {
       return reflectionProbeMgr.selectAt(position);
     },
 
-    /** Notifies temporal exposure metering (and froxel fog) of a hard camera cut for instant frame-1 snap. */
+    /** Notifies temporal exposure metering (and world velocity / froxel fog) of a hard camera cut for instant frame-1 snap. */
     notifyCameraCut() {
       const ae = getActiveAutoExposure();
       if (ae && typeof ae.notifyCut === 'function') ae.notifyCut();
       else if (ae && typeof ae.reset === 'function') ae.reset();
+      if (post && post.worldVelocity) post.worldVelocity.reset();
     },
 
     /** Live post-process Look-Dev diagnostic overlay (`'none'`, `'false-color'`, `'clipping'`), zero rebuilds. */

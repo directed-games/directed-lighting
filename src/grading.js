@@ -149,6 +149,12 @@ export const EXPOSURE_METER_DEFAULTS = {
   speedDown: 1.1, // slower dark adaptation (stepping into dim room)
   lowPercentile: 0.12, // clip darkest shadow floor
   highPercentile: 0.94, // clip brightest specular spikes
+  // Optional depth-aware sky/far-rim de-weighting & cube-mean highlight headroom ceiling
+  // (adapted from mrdoob, Codevember 2026 Day 19 `exposure.js`, MIT). Defaults preserve legacy behavior.
+  skyWeight: 1.0, // 1.0 = no sky de-weighting; e.g. 0.2 weights far/sky pixels at 20%
+  skyFadeStart: 18.0,
+  skyFadeEnd: 26.0,
+  highlightHeadroom: 0.0, // 0 = disabled; e.g. 3.9 caps cube-mean highlights <= 3.9 stops over middle grey
 };
 
 let _meterState;
@@ -175,6 +181,14 @@ class ExposureMeterNode extends THREE.Node {
     this.uSpeedDown = uniform(C.speedDown);
     this.uLowPercentile = uniform(C.lowPercentile);
     this.uHighPercentile = uniform(C.highPercentile);
+    this.uSkyWeight = uniform(C.skyWeight);
+    this.uSkyFadeStart = uniform(C.skyFadeStart);
+    this.uSkyFadeEnd = uniform(C.skyFadeEnd);
+    this.uHighlightHeadroom = uniform(C.highlightHeadroom);
+    this.camera = options.camera || null;
+    this.depthNode = options.depthNode || null;
+    this.uCamNear = uniform(this.camera ? this.camera.near : 0.1);
+    this.uCamFar = uniform(this.camera ? this.camera.far : 500);
     this.uDt = uniform(1 / 60);
     this.uCut = uniform(0);
     this._fallbackGain = uniform(1);
@@ -204,7 +218,7 @@ class ExposureMeterNode extends THREE.Node {
 
       this._quadMaterial = new THREE.NodeMaterial();
       this._quadMaterial.name = 'ExposureMeter.Downsample';
-      this._quadMaterial.fragmentNode = vec4(this.inputNode.rgb, float(1));
+      this._quadMaterial.fragmentNode = vec4(this.inputNode.rgb, this.depthNode ? this.depthNode.r : float(0));
       this._quadMesh = new THREE.QuadMesh(this._quadMaterial);
 
       this._histAttr = new THREE.StorageBufferAttribute(256, 1, Uint32Array);
@@ -218,13 +232,19 @@ class ExposureMeterNode extends THREE.Node {
         If(instanceIndex.lessThan(uint(totalPx)), () => {
           const x = instanceIndex.mod(uint(W));
           const y = instanceIndex.div(uint(W));
-          const c = textureLoad(meterTex, ivec2(int(x), int(y))).rgb.max(vec3(0));
+          const sample = textureLoad(meterTex, ivec2(int(x), int(y)));
+          const c = sample.rgb.max(vec3(0));
           const luma = luminance(c);
 
           const uvX = float(x).add(0.5).div(float(W)).sub(0.5);
           const uvY = float(y).add(0.5).div(float(H)).sub(0.5);
           const r2 = dot(vec2(uvX, uvY), vec2(uvX, uvY));
-          const w = mix(float(1), exp(r2.mul(-10.0)), this.uCenterWeight);
+          let w = mix(float(1), exp(r2.mul(-10.0)), this.uCenterWeight);
+          if (this.depthNode) {
+            const away = this.uCamNear.mul(this.uCamFar).div(max(this.uCamFar.sub(sample.a.mul(this.uCamFar.sub(this.uCamNear))), float(1e-4)));
+            const farMask = smoothstep(this.uSkyFadeStart, this.uSkyFadeEnd, away);
+            w = w.mul(mix(float(1), this.uSkyWeight, farMask));
+          }
           const wInt = uint(max(float(1), w.mul(64.0)));
 
           const norm = clamp(log2(max(luma, float(1e-4))).sub(float(C.minLog2)).div(float(logSpan)), float(0), float(1));
@@ -233,7 +253,7 @@ class ExposureMeterNode extends THREE.Node {
         });
       })().compute(totalPx).setName('ExposureMeter.Histogram');
 
-      // Pass 2: Percentile-clipped weighted log-average + asymmetric eye adaptation + instant cut reset
+      // Pass 2: Percentile-clipped weighted log-average + optional cube-mean highlight cap + asymmetric adaptation
       this._adaptCompute = Fn(() => {
         const totalW = float(0).toVar('totalW');
         Loop({ start: 0, end: 256, type: 'uint', name: 'bin', condition: '<' }, ({ bin }) => {
@@ -245,6 +265,7 @@ class ExposureMeterNode extends THREE.Node {
         const cumW = float(0).toVar('cumW');
         const keptW = float(0).toVar('keptW');
         const logSum = float(0).toVar('logSum');
+        const cubeSum = float(0).toVar('cubeSum');
 
         Loop({ start: 0, end: 256, type: 'uint', name: 'bin', condition: '<' }, ({ bin }) => {
           const wVal = float(atomicLoad(histAtomic.element(bin)));
@@ -256,12 +277,16 @@ class ExposureMeterNode extends THREE.Node {
           const binLog = float(C.minLog2).add(float(bin).div(255.0).mul(float(logSpan)));
           logSum.addAssign(kept.mul(binLog));
           keptW.addAssign(kept);
+          // Scaled cube-mean (shifted by maxLog2 to prevent FP32 overflow) for optional highlight headroom ceiling.
+          cubeSum.addAssign(wVal.mul(exp2(binLog.sub(float(C.maxLog2)).mul(3.0))));
           cumW.assign(nextCum);
         });
 
         const fallbackLog = log2(max(this.uTargetLuma, float(1e-4)));
         const avgLog = select(keptW.greaterThan(float(1)), logSum.div(keptW.max(1)), fallbackLog);
-        const meanLuma = exp2(avgLog);
+        const highlightsLog = log2(max(cubeSum.div(max(totalW, float(1))), float(1e-9))).div(3.0).add(float(C.maxLog2));
+        const heldLog = select(this.uHighlightHeadroom.greaterThan(0.001), max(avgLog, highlightsLog.sub(this.uHighlightHeadroom)), avgLog);
+        const meanLuma = exp2(heldLog);
         const targetGain = clamp(this.uTargetLuma.div(max(meanLuma, float(0.004))), this.uMinGain, this.uMaxGain);
 
         const prevGain = stateWrite.element(0);
@@ -287,6 +312,10 @@ class ExposureMeterNode extends THREE.Node {
     if (!this.useCompute || this.uEnabled.value <= 0.5) return;
     const { renderer } = frame;
     if (!renderer) return;
+    if (this.camera) {
+      this.uCamNear.value = this.camera.near;
+      this.uCamFar.value = this.camera.far;
+    }
 
     // Ensure upstream texture node has rendered before we downsample it
     if (this.inputNode.isPassTextureNode && this.inputNode.passNode) {
@@ -370,6 +399,14 @@ export function createSceneExposureMeter(inputNode, renderer, options = {}) {
       node.uLowPercentile.value = THREE.MathUtils.clamp(low, 0, 0.9);
       node.uHighPercentile.value = THREE.MathUtils.clamp(high, node.uLowPercentile.value + 0.05, 1);
     },
+    get skyWeight() { return node.uSkyWeight.value; },
+    setSkyWeight(weight, fadeStart = null, fadeEnd = null) {
+      node.uSkyWeight.value = THREE.MathUtils.clamp(weight, 0, 1);
+      if (fadeStart != null) node.uSkyFadeStart.value = Math.max(0.1, fadeStart);
+      if (fadeEnd != null) node.uSkyFadeEnd.value = Math.max(node.uSkyFadeStart.value + 0.1, fadeEnd);
+    },
+    get highlightHeadroom() { return node.uHighlightHeadroom.value; },
+    setHighlightHeadroom(stops) { node.uHighlightHeadroom.value = Math.max(0, stops || 0); },
     /** Forces exposure to snap immediately on the very next rendered frame (zero cut lag). */
     notifyCut() { node.uCut.value = 1; },
     reset() { node.uCut.value = 1; node._fallbackGain.value = 1; },
