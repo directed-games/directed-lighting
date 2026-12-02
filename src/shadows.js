@@ -4,7 +4,10 @@
 // - `mergeStillDepth` & `mirrorInstances`: build a lightweight depth/normal prepass scene for GTAO & SSS.
 // - `createContactShadows`: single-draw-call soft shadow patches under dynamic characters/objects.
 import * as THREE from 'three/webgpu';
-import { instancedBufferAttribute, uv, length, float, smoothstep, vec3, positionGeometry, uniform } from 'three/tsl';
+import {
+  instancedBufferAttribute, uv, length, float, smoothstep, vec2, vec3, positionGeometry, uniform,
+  Fn, floor, texture, reference, renderGroup,
+} from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /** Dedicated Three.js layer rendered only by shadow cameras. */
@@ -306,4 +309,55 @@ export function createStaticBundle(meshes = [], { name = 'static-render-bundle',
     markDirty() { bundle.needsUpdate = true; },
     dispose() { bundle.clear(); },
   };
+}
+
+// Deterministic noise-free shadow comparison tent filter (MJP / The Witness bilinear weights):
+// avoids Three.js r182+ PCFShadowMap's per-pixel interleaved-gradient-noise rotation boil on thin
+// geometry when running without temporal anti-aliasing (MSAA / FXAA / SMAA / none).
+const makeTentFilter = (n) => Fn(({ depthTexture, shadowCoord, shadow, depthLayer }) => {
+  const tap = (uvCoord) => {
+    let d = texture(depthTexture, uvCoord);
+    if (depthTexture.isArrayTexture) d = d.depth(depthLayer);
+    return d.compare(shadowCoord.z);
+  };
+  const size = reference('mapSize', 'vec2', shadow).setGroup(renderGroup);
+  const uvPx = shadowCoord.xy.mul(size);
+  const base = floor(uvPx.add(0.5)).toVar();
+  const f = uvPx.add(0.5).sub(base).toVar();
+  const o = base.sub(0.5);
+  const w = n === 5
+    ? [f.mul(-3.0).add(4.0), vec2(7.0), f.mul(3.0).add(1.0)]
+    : [f.mul(-2.0).add(3.0), f.mul(2.0).add(1.0)];
+  const p = n === 5
+    ? [f.mul(-2.0).add(3.0).div(w[0]).sub(2.0), f.add(3.0).div(7.0), f.div(w[2]).add(2.0)]
+    : [f.negate().add(2.0).div(w[0]).sub(1.0), f.div(w[1]).add(1.0)];
+  let sum = float(0.0);
+  for (let j = 0; j < w.length; j++) for (let i = 0; i < w.length; i++) {
+    sum = sum.add(tap(o.add(vec2(p[i].x, p[j].y)).div(size)).mul(w[i].x.mul(w[j].y)));
+  }
+  return sum.div(n === 5 ? 144.0 : 16.0);
+});
+
+const steadyFilters = {};
+
+/**
+ * Installs a noise-free 5x5 (`texels = 5`, 9 bilinear taps) or 3x3 (`texels = 3`, 4 bilinear taps)
+ * tent filter on `light.shadow.filterNode`, and wraps `shadow.clone` so `CSMShadowNode` cascade
+ * copies retain the filter (`LightShadow.copy` omits `filterNode`). Call before the first render.
+ */
+export function steadyShadow(light, texels = 5) {
+  const shadow = light && light.shadow;
+  if (!shadow) return false;
+  const n = texels === 3 ? 3 : 5;
+  shadow.filterNode = steadyFilters[n] || (steadyFilters[n] = makeTentFilter(n));
+  if (!shadow.__steadyWrapped) {
+    const origClone = shadow.clone.bind(shadow);
+    shadow.clone = () => {
+      const c = origClone();
+      c.filterNode = shadow.filterNode;
+      return c;
+    };
+    shadow.__steadyWrapped = true;
+  }
+  return true;
 }

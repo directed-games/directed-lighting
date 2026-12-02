@@ -119,6 +119,7 @@ export {
   CONTACT,
   createContactShadows,
   createStaticBundle,
+  steadyShadow,
 } from './shadows.js';
 export { createAudit } from './audit.js';
 export { CONTROLS, createControls } from './controls.js';

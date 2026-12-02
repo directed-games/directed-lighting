@@ -757,6 +757,7 @@ export function createStaticBundle(meshes?: THREE.Object3D[], options?: { name?:
   markDirty(): void;
   dispose(): void;
 };
+export function steadyShadow(light: THREE.Light | null | undefined, texels?: 3 | 5): boolean;
 
 export function createAudit(options: any): () => Record<string, any>;
 export const CONTROLS: any;

@@ -21,7 +21,7 @@ import { createLightingBudget } from './budget.js';
 import { createFroxelVolumetricFog } from './volumetrics.js';
 import { createAutoScaler } from './autoscaler.js';
 import { createAudit } from './audit.js';
-import { createContactShadows } from './shadows.js';
+import { createContactShadows, steadyShadow } from './shadows.js';
 import { createLevels } from './levels.js';
 import { extractEmissiveSources } from './lamps.js';
 import { createLightAdopter, adoptMaterials, detectMaterials, DEFAULT_GLTF_PATTERNS } from './adopt.js';
@@ -265,6 +265,7 @@ export function createDirectedLighting(renderer, scene, camera, {
   sunModel = 'keys',
   physicalSun = null,
   contactDepth = 'auto',
+  shadowFilter = 'auto',
   skyConfig = undefined,
   postConfig = undefined,
   context: userCtx = null,
@@ -336,6 +337,13 @@ export function createDirectedLighting(renderer, scene, camera, {
     model: skyModel,
     context: ctx,
   });
+  const applySunShadowFilter = (light) => {
+    if (!light || shadowFilter === 'pcf' || shadowFilter === false) return;
+    const isTemporal = quality.aa === 'traa' || quality.aa === 'taau';
+    if (shadowFilter === 'auto' && isTemporal) return;
+    steadyShadow(light, shadowFilter === 'tent-3' ? 3 : 5);
+  };
+  applySunShadowFilter(sky.sun);
   // createSky writes scene.fogNode directly; put the game's value back and re-apply ours through the ledger.
   // A classic scene.fog counts as the game's fog too: a non-null fogNode would render in its place.
   const kitFog = scene.fogNode;
@@ -645,6 +653,7 @@ export function createDirectedLighting(renderer, scene, camera, {
     if (!next) return;
     const target = next.target;
     const removed = sky.setSun(next);
+    applySunShadowFilter(next);
     // A replacement target the sky added is the kit's; the game's own target stays the game's.
     if (next.target !== target) own(next.target);
     if (removed) { owned.delete(removed); owned.delete(removed.target); }
