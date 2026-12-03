@@ -447,6 +447,12 @@ export function createSky(scene: THREE.Scene, renderer: THREE.WebGPURenderer, li
   ledger?: Ledger | null;
 }): Sky;
 export interface Sky {
+  /**
+   * Twilight: while the moon is the light, `amount` (0 to 1) adds the sky as the sun at `toward` still lights it
+   * from below the horizon, and `night` (0 to 1) is how much of the night sky is there yet. The day cycle
+   * (createDaylight) calls it every hour change; `DAY.twilight: false` turns it off. (dir, 0, 1) is no twilight.
+   */
+  setTwilight(toward: THREE.Vector3 | null, amount?: number, night?: number): void;
   /** Scales the sun intensity (now and in every setLight) and `uniforms.gain` by `k`; never compounds. */
   setExposureScale(k: number): void;
   /** The scale last passed to setExposureScale (1 by default). */
