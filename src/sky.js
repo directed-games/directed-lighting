@@ -217,6 +217,10 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     glow: uniform(light.sky.glow),
     sunColour: colourOf(light.sun.colour),
     sunShown: uniform(1),
+    // Twilight (setTwilight): while the moon is the light, the sky can still be lit by the sun below the horizon.
+    twilightDir: uniform(sunDir.clone()),
+    twilight: uniform(0),
+    nightSky: uniform(1),
     haze: colourOf(A.haze),
     cloudLight: uniform(1),
     stars: uniform(0),
@@ -271,11 +275,12 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   };
 
   // Cross-backend TSL Hillaire EGSR 2020 Rayleigh + Mie + Ozone atmospheric scattering (opt-in via `model: 'physical'`)
-  const physicalAtmos = Fn(([dir]) => {
+  // Radiance of the atmosphere along `dir`, lit from `sdir` (the sun, or the moon standing in for it at night).
+  const physicalRadiance = Fn(([dir, sdir]) => {
     const Re = float(PS.planetRadiusKm);
     const Ra = float(PS.planetRadiusKm + PS.atmosphereHeightKm);
     const viewOrigin = vec3(0, Re.add(0.05), 0);
-    const mu = dot(dir, uSun);
+    const mu = dot(dir, sdir);
     const phaseR = float(3 / (16 * Math.PI)).mul(float(1).add(mu.mul(mu)));
     const g = u.mieG.clamp(-0.92, 0.92);
     const g2 = g.mul(g);
@@ -307,13 +312,13 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       const sigmaT = u.rayleigh.mul(dR).add(vec3(mieExt.mul(dM))).add(u.ozone.mul(dO)).max(1e-6);
 
       // Analytic Chapman-style optical depth along sun ray from sample altitude `h`
-      const sunZenith = uSun.y.max(-0.18);
+      const sunZenith = sdir.y.max(-0.18);
       const airMass = float(1).div(sunZenith.max(0.025).add(float(0.15).mul(sunZenith.max(0).mul(90).add(3.885).pow(-1.253)))).min(38);
       const odR = dR.mul(PS.rayleighScaleKm).mul(airMass);
       const odM = dM.mul(PS.mieScaleKm).mul(airMass);
       const odO = dO.mul(15).mul(airMass);
       const sunTrans = exp(u.rayleigh.mul(odR).add(vec3(mieExt.mul(odM))).add(u.ozone.mul(odO)).negate());
-      const horizonMask = smoothstep(-0.08, 0.04, uSun.y);
+      const horizonMask = smoothstep(-0.08, 0.04, sdir.y);
 
       const single = u.rayleigh.mul(dR).mul(phaseR).add(vec3(activeMie.mul(dM).mul(phaseM))).mul(sunTrans).mul(horizonMask);
       // Isotropic multi-scattering approximation (Hillaire 2020 closed-form energy recovery)
@@ -324,7 +329,18 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
       trans.mulAssign(stepTrans);
     });
 
-    const skyRad = accum.mul(u.physicalSunIntensity).mul(u.sunShown.mul(0.85).add(0.15));
+    return accum.mul(u.physicalSunIntensity);
+  });
+
+  // The light's own sky (the day sky, or the night sky at 15% of it, lit from the moon), plus the twilight: the
+  // sky lit by the sun after it has set. Without the second term the whole sky changed from a sunset to a night
+  // sky in the one frame in which the light moved from the sun to the moon. `nightSky` holds the night sky back
+  // while the twilight is still bright; by day (sunShown 1, nightSky 1) the factor is 1 as before.
+  const physicalAtmos = Fn(([dir]) => {
+    const skyRad = physicalRadiance(dir, uSun).mul(u.sunShown.mul(0.85).add(u.nightSky.mul(0.15))).toVar();
+    If(u.twilight.greaterThan(0.001), () => {
+      skyRad.addAssign(physicalRadiance(dir, u.twilightDir).mul(u.twilight));
+    });
     const groundCol = vec3(...PS.groundAlbedo).mul(u.air.mul(0.85).add(0.15));
     return mix(skyRad, groundCol, float(1).sub(smoothstep(-0.08, 0.02, dir.y)));
   });
@@ -335,7 +351,10 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const below = mix(body, u.ground, float(1).sub(smoothstep(-0.12, 0.0, up)));
     const toward = max(dot(dir, uSun), 0);
     const glow = sunColour.mul(toward.pow(6).mul(u.glow.mul(0.55)).add(toward.pow(64).mul(1.4))).mul(u.sunShown);
-    const stylized = below.add(glow);
+    // The stylized sky's glow round a sun that has just set (the keyed sky colours carry the rest of a dusk).
+    const towardSet = max(dot(dir, u.twilightDir), 0);
+    const afterglow = sunColour.mul(towardSet.pow(6).mul(u.glow.mul(0.55)).add(towardSet.pow(64).mul(1.4))).mul(u.twilight).mul(smoothstep(-0.1, 0.0, u.twilightDir.y));
+    const stylized = below.add(glow).add(afterglow);
     const colourVar = stylized.toVar();
     If(u.physicalMix.greaterThan(0.001), () => {
       colourVar.assign(mix(stylized, physicalAtmos(dir), u.physicalMix));
@@ -357,6 +376,8 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     const storm = u.sandstorm;
     const discFade = float(1).sub(storm.mul(0.82));
     colourVar.addAssign(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, uSun)).mul(22)).mul(discFade).mul(u.sunShown).mul(smoothstep(-0.02, 0.02, up)));
+    // The upper limb of a sun that is setting: it sinks behind the horizon instead of going out at once.
+    colourVar.addAssign(sunColour.mul(smoothstep(0.99975, 0.99992, dot(dir, u.twilightDir)).mul(22)).mul(discFade).mul(u.twilight).mul(smoothstep(-0.02, 0.02, up)));
 
     // Subtle deep-space nebula band at night (behind our 3D procedural starfield)
     if (nebulaBand) {
@@ -434,9 +455,12 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   const fogColour = Fn(([at, eye]) => {
     const dir = normalize(at.sub(eye));
     const scatterPow = mix(float(5), float(2.5), u.sandstorm);
-    const toward = max(dot(dir, uSun), 0).pow(scatterPow).mul(A.sunScatter);
+    // Toward the moon the haze darkens (sunShown 0); that comes in with the night sky, not at once.
+    const toward = max(dot(dir, uSun), 0).pow(scatterPow).mul(A.sunScatter).mul(mix(u.nightSky, float(1), u.sunShown));
     const baseHaze = mix(toHue(u.haze, B.haze), u.sandstormColor.mul(u.air.mul(0.85).add(0.15)), u.sandstorm.mul(0.9));
-    return mix(baseHaze, sunColour.mul(1.15).mul(u.sunShown), toward).mul(u.gain);
+    // Haze toward a sun that has just set keeps its colour while the twilight lasts.
+    const towardSet = max(dot(dir, u.twilightDir), 0).pow(scatterPow).mul(A.sunScatter).mul(u.twilight);
+    return mix(mix(baseHaze, sunColour.mul(1.15).mul(u.sunShown), toward), sunColour.mul(1.15), towardSet).mul(u.gain);
   });
   scene.fogNode = quality.fog !== false ? fog(fogColour(positionWorld, cameraPosition), fogFactor(positionWorld, cameraPosition)) : null;
 
@@ -613,6 +637,17 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
     applySunState();
   }
 
+  /**
+   * Twilight. While the moon is the light the sky is the night sky, lit from the moon; `amount` (0 to 1) adds the
+   * sky as the sun at `toward` still lights it (a sun below the horizon fades out by itself), and `night` (0 to 1)
+   * is how much of the night sky is there yet. `setTwilight(dir, 0, 1)` is no twilight, the default.
+   */
+  function setTwilight(toward, amount = 0, night = 1) {
+    if (toward) u.twilightDir.value.copy(toward).normalize();
+    u.twilight.value = Math.min(1, Math.max(0, amount));
+    u.nightSky.value = Math.min(1, Math.max(0, night));
+  }
+
   /** Scales the sun intensity (now and in every `setLight`) and `uniforms.gain` by `k`; never compounds. */
   function setExposureScale(k) {
     exposureScale = k;
@@ -668,7 +703,7 @@ export function createSky(scene, renderer, lightInput = DEFAULT_LIGHT, quality =
   }
 
   return {
-    dome, starfield, get sun() { return sun; }, sunDir, sunUniform: uSun, follow, environment, setLight, setSun, dispose,
+    dome, starfield, get sun() { return sun; }, sunDir, sunUniform: uSun, follow, environment, setLight, setTwilight, setSun, dispose,
     setExposureScale, get exposureScale() { return exposureScale; },
     setSandstorm, get sandstorm() { return sandstormAmount; },
     setRadius, get radius() { return radius; },

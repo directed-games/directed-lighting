@@ -271,6 +271,41 @@ describe('daylight, weather, lighting volumes & auto-exposure', () => {
     expect(renderer.toneMappingExposure).toBeCloseTo(base * 1.5);
   });
 
+  it('carries the sky across sunset and sunrise with a twilight instead of switching it with the light', () => {
+    const sky = makeFakeSky();
+    let tw = null;
+    sky.setTwilight = (dir, amount, night) => { tw = { y: dir.y, amount, night }; };
+    const make = (config) => createDaylight({ sky, renderer: { toneMappingExposure: 1 }, hour: 12, minutes: 0, context: createLightingContext(), config });
+    const daylight = make(null);
+    const sunIsLight = () => Math.abs(sky.sunDir.y - tw.y) < 1e-9; // setTwilight is always handed the sun's direction
+    // How much of the sky is lit from where the sun is: the light's own sky while the light is the sun, plus the twilight.
+    const sunSky = () => (sunIsLight() ? 0.85 * sky.uniforms.sunShown.value + 0.15 * tw.night : 0) + tw.amount;
+
+    expect(tw).toEqual({ y: tw.y, amount: 0, night: 1 }); // noon: no twilight, the day sky whole
+    expect(sky.uniforms.sunShown.value).toBe(1);
+
+    for (const [before, after] of [[17.999, 18.001], [6.001, 5.999]]) {
+      daylight.setHour(before, { refreshEnv: false }); // the sun is the light, on the horizon
+      expect(sunIsLight()).toBe(true);
+      expect(sky.uniforms.sunShown.value).toBeLessThan(0.01); // god rays, disc and fog glow have gone out
+      expect(sunSky()).toBeCloseTo(1, 2);
+      daylight.setHour(after, { refreshEnv: false }); // the moon is the light; the sky is still the sun's
+      expect(sunIsLight()).toBe(false);
+      expect(sky.uniforms.sunShown.value).toBe(0);
+      expect(tw.night).toBeLessThan(0.01); // the night sky has not come up yet
+      expect(sunSky()).toBeCloseTo(1, 2);
+    }
+
+    daylight.setHour(0, { refreshEnv: false }); // deep night: the night sky alone
+    expect(tw.amount).toBe(0);
+    expect(tw.night).toBe(1);
+
+    const plain = make({ twilight: false }); // the old behaviour: the sky changes with the light
+    plain.setHour(18.001, { refreshEnv: false });
+    expect(tw.amount).toBe(0);
+    expect(tw.night).toBe(1);
+  });
+
   it('blends interior/exterior lighting volumes and updates auto-exposure', () => {
     const vols = createLightingVolumes({
       zones: [
